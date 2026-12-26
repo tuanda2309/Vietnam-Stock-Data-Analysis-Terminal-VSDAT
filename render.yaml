@@ -18,6 +18,10 @@ services:
         sync: false
       - key: FHSC_API_SECRET
         sync: false
+      - key: SSI_API_KEY
+        sync: false
+      - key: SSI_API_SECRET
+        sync: false
       - key: DNSE_API_KEY
         sync: false
       - key: DNSE_API_SECRET
