@@ -4,7 +4,7 @@
 
 Dự án cho phép người dùng nhập mã cổ phiếu, xem thông tin giá, phân tích kỹ thuật, biểu đồ trực quan và xuất báo cáo Excel theo khoảng thời gian tùy chọn.
 
-> Dự án được xây dựng phục vụ mục đích học tập, thực hành lập trình, phân tích dữ liệu và tham khảo thông tin thị trường. Nội dung phân tích trong ứng dụng không phải là khuyến nghị đầu tư.
+> Dự án được xây dựng phục vụ mục đích cá nhân, phân tích dữ liệu và tham khảo thông tin thị trường. Nội dung phân tích trong ứng dụng không phải là khuyến nghị đầu tư.
 
 ---
 
