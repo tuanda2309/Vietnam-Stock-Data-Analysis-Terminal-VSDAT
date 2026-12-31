@@ -2,12 +2,22 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+import numpy as np
 import pandas as pd
+
+from utils.indicators import calculate_rsi
 
 from .formatters import _chart_date_text, _date_text, _safe_float, _safe_value
 
+RSI_PERIOD = 14
 
-def _prepare_analysis_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+
+def _prepare_analysis_dataframe(df: pd.DataFrame, start_ts=None, end_exclusive=None) -> pd.DataFrame:
+    """
+    Tính chỉ số trên TOÀN BỘ chuỗi (gồm dữ liệu khởi động trước kỳ) rồi mới cắt theo
+    khoảng ngày, để các dòng đầu kỳ có đủ MA/RSI và % thay đổi đúng. Lũy kế, đỉnh và
+    drawdown được tính trong phạm vi kỳ.
+    """
     data = df.copy()
     data["time"] = pd.to_datetime(data["time"])
     data = data.sort_values("time").reset_index(drop=True)
@@ -23,34 +33,26 @@ def _prepare_analysis_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     data = data.dropna(subset=["time", "open", "high", "low", "close", "volume"]).reset_index(drop=True)
 
-    data["Change"] = data["close"].diff().fillna(0)
-    data["PercentChangeRaw"] = data["close"].pct_change().replace([float("inf"), float("-inf")], 0).fillna(0)
+    data["PrevClose"] = data["close"].shift(1)
+    data["PrevMonth"] = data["time"].shift(1).dt.strftime("%Y-%m")
+    data["Change"] = (data["close"] - data["PrevClose"]).fillna(0)
+    returns = data["close"].pct_change().replace([np.inf, -np.inf], np.nan)
+    data["PercentChangeRaw"] = returns.fillna(0)
     data["DailyReturn"] = data["PercentChangeRaw"]
-
-    first_close = _safe_float(data["close"].iloc[0]) if not data.empty else 0
-    data["CumulativeReturn"] = data["close"] / first_close - 1 if first_close else 0
 
     data["MA5"] = data["close"].rolling(window=5).mean()
     data["MA10"] = data["close"].rolling(window=10).mean()
     data["MA20"] = data["close"].rolling(window=20).mean()
-    data["Volatility5"] = data["DailyReturn"].rolling(window=5).std()
-    data["Volatility20"] = data["DailyReturn"].rolling(window=20).std()
+    data["Volatility5"] = returns.rolling(window=5).std()
+    data["Volatility20"] = returns.rolling(window=20).std()
 
-    data["Peak"] = data["close"].cummax()
-    data["Drawdown"] = (data["close"] / data["Peak"] - 1).replace([float("inf"), float("-inf")], 0).fillna(0)
-
-    diff = data["close"].diff()
-    gain = diff.clip(lower=0)
-    loss = -diff.clip(upper=0)
-    avg_gain_14 = gain.rolling(window=14).mean()
-    avg_loss_14 = loss.rolling(window=14).mean()
-    rs14 = avg_gain_14 / avg_loss_14.replace(0, pd.NA)
-    data["RSI14"] = 100 - (100 / (1 + rs14))
-    data.loc[(avg_loss_14 == 0) & (avg_gain_14 > 0), "RSI14"] = 100
-    data.loc[(avg_loss_14 == 0) & (avg_gain_14 == 0), "RSI14"] = 50
+    # Cùng công thức Wilder với web; các dòng chưa đủ 14 thay đổi giá để trống.
+    rsi = calculate_rsi(data["close"], RSI_PERIOD)
+    rsi.iloc[:RSI_PERIOD] = np.nan
+    data["RSI14"] = rsi
 
     data["VolumeMA5"] = data["volume"].rolling(window=5).mean()
-    data["VolumeRatio5"] = (data["volume"] / data["VolumeMA5"]).replace([float("inf"), float("-inf")], 0).fillna(0)
+    data["VolumeRatio5"] = (data["volume"] / data["VolumeMA5"]).replace([np.inf, -np.inf], 0).fillna(0)
 
     def signal(row):
         ma5 = row.get("MA5")
@@ -60,6 +62,17 @@ def _prepare_analysis_dataframe(df: pd.DataFrame) -> pd.DataFrame:
 
     data["Signal"] = data.apply(signal, axis=1)
     data["ChartDate"] = data["time"].apply(_chart_date_text)
+
+    if start_ts is not None:
+        data = data[data["time"] >= start_ts]
+    if end_exclusive is not None:
+        data = data[data["time"] < end_exclusive]
+    data = data.reset_index(drop=True)
+
+    first_close = _safe_float(data["close"].iloc[0]) if not data.empty else 0
+    data["CumulativeReturn"] = data["close"] / first_close - 1 if first_close else 0
+    data["Peak"] = data["close"].cummax()
+    data["Drawdown"] = (data["close"] / data["Peak"] - 1).replace([np.inf, -np.inf], 0).fillna(0)
 
     return data
 
@@ -89,10 +102,38 @@ def _rsi_comment(rsi: Any) -> str:
         return "Chưa đủ dữ liệu"
     value = float(rsi)
     if value >= 70:
-        return "Vùng cao"
+        return "Quá mua (từ 70)"
     if value <= 30:
-        return "Vùng thấp"
-    return "Trung tính quanh 50"
+        return "Quá bán (từ 30 trở xuống)"
+    return "Trung tính"
+
+
+def _rsi_state(rsi: Any) -> str:
+    if rsi is None or pd.isna(rsi):
+        return "chưa đủ dữ liệu để đánh giá"
+    if float(rsi) >= 70:
+        return "đang ở vùng quá mua"
+    if float(rsi) <= 30:
+        return "đang ở vùng quá bán"
+    return "trạng thái trung tính"
+
+
+def _technical_state(end_close: float, ma5: Any, ma20: Any) -> str:
+    if ma5 is None or ma20 is None:
+        return "Chưa đủ dữ liệu"
+    if end_close >= float(ma5) and end_close >= float(ma20):
+        return "Tích cực"
+    if end_close < float(ma5) and end_close < float(ma20):
+        return "Yếu"
+    return "Cần theo dõi"
+
+
+def _liquidity_state(ratio: float) -> str:
+    if ratio >= 1.2:
+        return "Cải thiện"
+    if ratio <= 0.8:
+        return "Suy giảm"
+    return "Ổn định"
 
 
 def _calculate_metrics(symbol_upper: str, data: pd.DataFrame) -> Dict[str, Any]:
@@ -112,12 +153,17 @@ def _calculate_metrics(symbol_upper: str, data: pd.DataFrame) -> Dict[str, Any]:
     max_drawdown_idx = data["Drawdown"].idxmin()
 
     max_drawdown = _safe_float(data.loc[max_drawdown_idx, "Drawdown"])
-    avg_abs_change = _safe_float(data["PercentChangeRaw"].abs().mean())
+    # Bỏ phiên không có giá trước đó (phiên niêm yết đầu tiên) khỏi biến động bình quân.
+    has_previous = data["PrevClose"].notna() if "PrevClose" in data.columns else data.index >= 0
+    avg_abs_change = _safe_float(data.loc[has_previous, "PercentChangeRaw"].abs().mean())
 
     ma5 = _safe_value(last.get("MA5"))
     ma10 = _safe_value(last.get("MA10"))
     ma20 = _safe_value(last.get("MA20"))
     rsi14 = _safe_value(last.get("RSI14"))
+
+    avg_volume = _safe_float(data["volume"].mean())
+    recent_volume_ratio = _safe_float(data["volume"].tail(5).mean()) / avg_volume if avg_volume else 0
 
     def ma_position(ma_value, ma_name):
         if ma_value is None or pd.isna(ma_value):
@@ -132,7 +178,7 @@ def _calculate_metrics(symbol_upper: str, data: pd.DataFrame) -> Dict[str, Any]:
         "start_date": _date_text(data["time"].min()),
         "end_date": _date_text(data["time"].max()),
         "trading_days": int(len(data)),
-        "completed_date": pd.Timestamp.now().strftime("%d/%m/%Y"),
+        "completed_date": pd.Timestamp.now(tz="Asia/Ho_Chi_Minh").strftime("%d/%m/%Y"),
         "start_close": start_close,
         "end_close": end_close,
         "period_change": period_change,
@@ -141,8 +187,12 @@ def _calculate_metrics(symbol_upper: str, data: pd.DataFrame) -> Dict[str, Any]:
         "period_high_date": _date_text(data.loc[high_idx, "time"]),
         "period_low": _safe_float(data.loc[low_idx, "low"]),
         "period_low_date": _date_text(data.loc[low_idx, "time"]),
-        "avg_volume": _safe_float(data["volume"].mean()),
-        "avg_volume_million": _safe_float(data["volume"].mean()) / 1_000_000,
+        "recent_low": _safe_float(data["low"].tail(20).min()),
+        "recent_low_sessions": min(20, len(data)),
+        "avg_volume": avg_volume,
+        "avg_volume_million": avg_volume / 1_000_000,
+        "recent_volume_ratio": recent_volume_ratio,
+        "liquidity_label": _liquidity_state(recent_volume_ratio),
         "max_volume": _safe_float(data.loc[max_volume_idx, "volume"]),
         "max_volume_date": _date_text(data.loc[max_volume_idx, "time"]),
         "max_up_date": _date_text(data.loc[max_up_idx, "time"]),
@@ -157,14 +207,15 @@ def _calculate_metrics(symbol_upper: str, data: pd.DataFrame) -> Dict[str, Any]:
         "ma20": ma20,
         "rsi14": rsi14,
         "rsi_comment": _rsi_comment(rsi14),
+        "rsi_state": _rsi_state(rsi14),
+        "technical_label": _technical_state(end_close, ma5, ma20),
         "last_signal": last.get("Signal", ""),
         "ma5_position": ma_position(ma5, "MA5"),
         "ma10_position": ma_position(ma10, "MA10"),
         "ma20_position": ma_position(ma20, "MA20"),
         "trend_label": trend_label,
         "risk_label": risk_label,
-        "trend_word": "tăng" if period_change >= 0 else "giảm",
-        "trend_short": "tăng" if period_change >= 0 else "giảm mạnh" if period_pct <= -0.10 else "giảm",
+        "trend_word": "tăng" if period_change > 0 else "giảm" if period_change < 0 else "đi ngang",
     }
 
 
@@ -175,9 +226,14 @@ def _build_monthly_summary(data: pd.DataFrame) -> pd.DataFrame:
     for month, group in temp.groupby("Month", sort=True):
         first = group.iloc[0]
         last = group.iloc[-1]
-        start_price = _safe_float(first["close"])
+        # Giá mốc: đóng cửa cuối tháng trước. Nếu kỳ bắt đầu giữa tháng thì là phiên đầu kỳ.
+        previous_close = first.get("PrevClose")
+        if pd.isna(previous_close) or first.get("PrevMonth") == month:
+            base_price = _safe_float(first["close"])
+        else:
+            base_price = _safe_float(previous_close)
         end_price = _safe_float(last["close"])
-        monthly_return = end_price / start_price - 1 if start_price else 0
+        monthly_return = end_price / base_price - 1 if base_price else 0
         if monthly_return > 0.01:
             comment = "Tăng"
         elif monthly_return < -0.01:
@@ -188,7 +244,7 @@ def _build_monthly_summary(data: pd.DataFrame) -> pd.DataFrame:
             {
                 "Tháng": month,
                 "Số phiên": int(len(group)),
-                "Giá đầu": start_price,
+                "Giá mốc": base_price,
                 "Giá cuối": end_price,
                 "Hiệu suất tháng": monthly_return,
                 "KL TB (triệu cp)": _safe_float(group["volume"].mean()) / 1_000_000,

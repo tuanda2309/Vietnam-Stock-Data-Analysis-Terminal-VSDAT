@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from typing import Any, Dict
-from openpyxl.styles import Alignment
-from openpyxl.worksheet.filters import AutoFilter
 from copy import copy
+
 from openpyxl.styles import Alignment, Font
+from openpyxl.utils import get_column_letter, range_boundaries
+from openpyxl.worksheet.filters import AutoFilter
 
 import pandas as pd
 
@@ -27,11 +28,58 @@ from .excel_helpers import (
 from .formatters import (
     _format_percent_text,
     _format_price_text,
+    _format_rsi_text,
     _format_signed_percent_text,
     _format_volume_million_text,
     _safe_float,
     _safe_value,
 )
+
+
+_TREND_COMMENTS = {
+    "up": "Xu hướng kỳ tích cực; cần theo dõi rủi ro điều chỉnh sau nhịp tăng.",
+    "down": "Cần nêu rõ mức giảm và chờ tín hiệu đảo chiều trước khi đánh giá tích cực.",
+    "flat": "Giá gần như đi ngang; cần chờ tín hiệu xác định xu hướng.",
+}
+_ACTION_ADVICE = {
+    "up": "• Không mua đuổi sau nhịp tăng; ưu tiên chờ điều chỉnh về gần MA20 với thanh khoản ổn định.",
+    "down": "• Không mua mới chỉ dựa trên nhịp hồi ngắn; chờ giá vượt MA5/MA10 cùng thanh khoản cải thiện.",
+    "flat": "• Chờ giá thoát khỏi vùng đi ngang cùng thanh khoản tăng trước khi hành động.",
+}
+_RISK_COMMENTS = {
+    "Cao": "Rủi ro cao, cần quản trị chặt điểm cắt lỗ.",
+    "Trung bình": "Rủi ro trung bình, nên đặt sẵn điểm cắt lỗ.",
+    "Thấp": "Biến động trong kỳ ở mức thấp.",
+}
+
+
+def _trend_direction(metrics: Dict[str, Any]) -> str:
+    if metrics["trend_label"].startswith("Tăng"):
+        return "up"
+    if metrics["trend_label"].startswith("Giảm"):
+        return "down"
+    return "flat"
+
+
+def _price_move_text(metrics: Dict[str, Any]) -> str:
+    end_text = _format_price_text(metrics["end_close"])
+    if metrics["trend_word"] == "đi ngang":
+        return f"đi ngang trong giai đoạn {metrics['start_date']} - {metrics['end_date']}, đóng cửa quanh {end_text} VND/cp."
+    move = "lên" if metrics["trend_word"] == "tăng" else "xuống"
+    return (
+        f"{metrics['trend_word']} {_format_signed_percent_text(metrics['period_pct'])} "
+        f"trong giai đoạn {metrics['start_date']} - {metrics['end_date']}, "
+        f"từ {_format_price_text(metrics['start_close'])} {move} {end_text} VND/cp."
+    )
+
+
+def _resize_tables(ws, last_row: int) -> None:
+    """Cho bảng Excel của sheet khớp đúng số dòng vừa ghi."""
+    for table in ws.tables.values():
+        min_col, min_row, max_col, _ = range_boundaries(table.ref)
+        table.ref = f"{get_column_letter(min_col)}{min_row}:{get_column_letter(max_col)}{last_row}"
+        if table.autoFilter is not None:
+            table.autoFilter.ref = table.ref
 
 
 def _write_executive_summary(ws, metrics: Dict[str, Any]) -> None:
@@ -92,12 +140,15 @@ def _write_executive_summary(ws, metrics: Dict[str, Any]) -> None:
     ws["A4"] = "Giá cuối kỳ"
     ws["A5"] = _format_price_text(metrics["end_close"])
     ws["A6"] = "VND/cp"
-    ws["A7"] = f"{metrics['trend_word'].capitalize()} {abs(metrics['period_change']):,.0f} VND/cp so với đầu kỳ."
+    ws["A7"] = (
+        f"{metrics['trend_word'].capitalize()} {abs(metrics['period_change']):,.0f} VND/cp so với đầu kỳ."
+        if metrics["period_change"] else "Không đổi so với đầu kỳ."
+    )
 
     ws["D4"] = "Hiệu suất kỳ"
     ws["D5"] = _format_signed_percent_text(metrics["period_pct"])
     ws["D6"] = "so với đầu kỳ"
-    ws["D7"] = f"Xu hướng: {metrics['trend_short']}."
+    ws["D7"] = f"Xu hướng: {metrics['trend_label'].lower()}."
 
     ws["G4"] = "Thanh khoản TB"
     ws["G5"] = _format_volume_million_text(metrics["avg_volume"])
@@ -113,11 +164,7 @@ def _write_executive_summary(ws, metrics: Dict[str, Any]) -> None:
     ws["J7"] = f"Đáy drawdown vào {metrics['max_drawdown_date']}."
 
     ws["A9"] = "1. Tình hình hiện tại"
-    ws["A10"] = (
-        f"• {symbol} {metrics['trend_word']} {_format_signed_percent_text(metrics['period_pct'])} "
-        f"trong giai đoạn {metrics['start_date']} - {metrics['end_date']}, "
-        f"từ {_format_price_text(metrics['start_close'])} xuống {_format_price_text(metrics['end_close'])} VND/cp."
-    )
+    ws["A10"] = f"• {symbol} {_price_move_text(metrics)}"
     ws["A11"] = (
         f"• Biên giá trong kỳ: thấp nhất {_format_price_text(metrics['period_low'])} VND/cp "
         f"({metrics['period_low_date']}), cao nhất {_format_price_text(metrics['period_high'])} VND/cp "
@@ -135,7 +182,7 @@ def _write_executive_summary(ws, metrics: Dict[str, Any]) -> None:
         f"• Cuối kỳ: giá đóng cửa {_format_price_text(metrics['end_close'])} VND/cp, "
         f"{metrics['ma5_position']} ({_format_price_text(metrics['ma5'])}), "
         f"{metrics['ma20_position']} ({_format_price_text(metrics['ma20'])}); "
-        f"RSI14 = {_safe_float(metrics['rsi14']):.1f}, trạng thái trung tính."
+        f"RSI14 = {_format_rsi_text(metrics['rsi14'])}, {metrics['rsi_state']}."
     )
 
     ws["A16"] = "2. Điểm nổi bật / vấn đề cần chú ý"
@@ -148,41 +195,52 @@ def _write_executive_summary(ws, metrics: Dict[str, Any]) -> None:
     ws["G18"] = (
         f"Giá cuối kỳ {_format_price_text(metrics['end_close'])} VND/cp; "
         f"hiệu suất kỳ {_format_signed_percent_text(metrics['period_pct'])}. "
-        "Cần báo cáo rõ mức giảm và tránh diễn giải quá tích cực khi chưa có tín hiệu đảo chiều."
+        f"{_TREND_COMMENTS[_trend_direction(metrics)]}"
     )
 
     ws["A19"] = "Biến động"
     ws["D19"] = metrics["risk_label"]
+    max_down_text = (
+        f"phiên giảm mạnh nhất {metrics['max_down_date']} ({_format_signed_percent_text(metrics['max_down_pct'])})"
+        if metrics["max_down_pct"] < 0 else "không có phiên giảm"
+    )
     ws["G19"] = (
-        f"Drawdown sâu nhất {_format_percent_text(metrics['max_drawdown'])}; "
-        f"phiên giảm mạnh nhất {metrics['max_down_date']} ({_format_signed_percent_text(metrics['max_down_pct'])}). "
-        "Cần nhấn mạnh quản trị rủi ro."
+        f"Drawdown sâu nhất {_format_percent_text(metrics['max_drawdown'])}; {max_down_text}. "
+        f"{_RISK_COMMENTS[metrics['risk_label']]}"
     )
 
     ws["A20"] = "Thanh khoản"
-    ws["D20"] = "Cần theo dõi"
+    ws["D20"] = metrics["liquidity_label"]
     ws["G20"] = (
         f"TB {_format_volume_million_text(metrics['avg_volume'])} triệu cp/phiên; "
         f"cao nhất {_format_volume_million_text(metrics['max_volume'])} triệu cp. "
-        "Khi giá hồi phục, cần kiểm tra thanh khoản có xác nhận hay không."
+        f"5 phiên cuối bằng {metrics['recent_volume_ratio']:.0%} mức trung bình kỳ."
     )
 
+    technical_advice = (
+        "Theo dõi khả năng giữ trên MA5/MA20."
+        if metrics["technical_label"] == "Tích cực"
+        else "Chờ giá vượt MA5/MA20 cùng thanh khoản cải thiện trước khi đánh giá tích cực hơn."
+    )
     ws["A21"] = "Kỹ thuật ngắn hạn"
-    ws["D21"] = "Trung tính/Yếu" if metrics["period_pct"] < 0 else "Tích cực/Cần xác nhận"
+    ws["D21"] = metrics["technical_label"]
     ws["G21"] = (
-        f"Cuối kỳ {metrics['ma5_position'].replace('MA5', 'ma5')}, "
-        f"RSI14 = {_safe_float(metrics['rsi14']):.1f}. "
-        "Chờ giá vượt MA5/MA10 cùng thanh khoản cải thiện trước khi đánh giá tích cực hơn."
+        f"Cuối kỳ giá {metrics['ma5_position']}, {metrics['ma20_position']}; "
+        f"RSI14 = {_format_rsi_text(metrics['rsi14'])}. {technical_advice}"
     )
 
     ws["A23"] = "3. Đề xuất hành động"
-    ws["A24"] = "• Không ra quyết định mua mới chỉ dựa trên nhịp hồi ngắn; ưu tiên chờ giá vượt MA5/MA10 cùng thanh khoản cải thiện."
+    ws["A24"] = _ACTION_ADVICE[_trend_direction(metrics)]
     ws["A25"] = (
-        f"• Theo dõi vùng hỗ trợ gần {_format_price_text(metrics['period_low'])} VND/cp và vùng xác nhận ngắn hạn "
-        f"quanh MA5 {_format_price_text(metrics['ma5'])} - MA10 {_format_price_text(metrics['ma10'])} VND/cp."
+        f"• Theo dõi đáy {metrics['recent_low_sessions']} phiên gần nhất quanh "
+        f"{_format_price_text(metrics['recent_low'])} VND/cp và vùng MA5 {_format_price_text(metrics['ma5'])} "
+        f"- MA10 {_format_price_text(metrics['ma10'])} VND/cp."
     )
-    ws["A26"] = "• Nếu giá thủng vùng đáy kỳ hoặc drawdown tiếp tục mở rộng, cần giảm khẩu vị rủi ro và cập nhật lại kịch bản."
-    ws["A27"] = "• Khi báo cáo cho sếp, tập trung vào 3 điểm: hiệu suất kỳ, drawdown lớn nhất và điều kiện xác nhận hồi phục bằng thanh khoản."
+    ws["A26"] = (
+        f"• Nếu giá thủng {_format_price_text(metrics['recent_low'])} VND/cp hoặc drawdown mở rộng thêm, "
+        "cần giảm tỷ trọng rủi ro và cập nhật kịch bản."
+    )
+    ws["A27"] = "• Đối chiếu số liệu với bảng giá chính thức và thông tin doanh nghiệp trước khi ra quyết định."
     ws["A29"] = "Ghi chú: Báo cáo phục vụ mục đích quản trị nội bộ, được tổng hợp từ dữ liệu lịch sử trong kỳ phân tích và không phải là khuyến nghị đầu tư."
 
 def _write_dashboard(ws, metrics: Dict[str, Any], monthly: pd.DataFrame, data_rows: int) -> None:
@@ -206,7 +264,7 @@ def _write_dashboard(ws, metrics: Dict[str, Any], monthly: pd.DataFrame, data_ro
     ws["G7"] = f"Cao nhất {_format_volume_million_text(metrics['max_volume'])} triệu"
 
     ws["J4"] = "RSI14 cuối kỳ"
-    ws["J5"] = f"{_safe_float(metrics['rsi14']):.1f}"
+    ws["J5"] = _format_rsi_text(metrics["rsi14"])
     ws["J6"] = "điểm"
     ws["J7"] = f"Tín hiệu: {metrics['last_signal']}"
 
@@ -214,9 +272,18 @@ def _write_dashboard(ws, metrics: Dict[str, Any], monthly: pd.DataFrame, data_ro
     ws["A26"] = "Hiệu suất theo tháng"
     ws["G26"] = "Thanh khoản bình quân theo tháng"
     ws["A44"] = "Nhận xét nhanh cho quản lý"
-    ws["A45"] = f"• Xu hướng chính trong kỳ là {metrics['trend_short']}, hiệu suất {_format_signed_percent_text(metrics['period_pct'])}."
-    ws["A46"] = f"• Rủi ro nổi bật là drawdown {_format_percent_text(metrics['max_drawdown'])}, cần quản trị điểm cắt lỗ và kịch bản xấu."
-    ws["A47"] = f"• Thanh khoản bình quân {_format_volume_million_text(metrics['avg_volume'])} triệu cp/phiên; cần xác nhận bằng thanh khoản khi giá hồi phục."
+    ws["A45"] = (
+        f"• Xu hướng chính trong kỳ: {metrics['trend_label'].lower()}, "
+        f"hiệu suất {_format_signed_percent_text(metrics['period_pct'])}."
+    )
+    ws["A46"] = (
+        f"• Drawdown lớn nhất {_format_percent_text(metrics['max_drawdown'])}. "
+        f"{_RISK_COMMENTS[metrics['risk_label']]}"
+    )
+    ws["A47"] = (
+        f"• Thanh khoản bình quân {_format_volume_million_text(metrics['avg_volume'])} triệu cp/phiên; "
+        f"5 phiên cuối: {metrics['liquidity_label'].lower()} so với trung bình kỳ."
+    )
 
     # Update chart references while preserving chart objects/layout from template.
     if not ws._charts:
@@ -350,12 +417,14 @@ def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd
         ["Giá đầu kỳ", metrics["start_close"], "VND/cp", "Giá đóng cửa phiên đầu tiên trong kỳ"],
         ["Giá cuối kỳ", metrics["end_close"], "VND/cp", "Giá đóng cửa phiên cuối kỳ"],
         ["Hiệu suất kỳ", metrics["period_pct"], "%", "Mức thay đổi của giá đóng cửa cuối kỳ so với đầu kỳ"],
-        ["Thay đổi giá", metrics["period_change"], "VND/cp", "Giảm giá tuyệt đối trong kỳ" if metrics["period_change"] < 0 else "Tăng giá tuyệt đối trong kỳ"],
+        ["Thay đổi giá", metrics["period_change"], "VND/cp",
+         "Giảm giá tuyệt đối trong kỳ" if metrics["period_change"] < 0
+         else "Tăng giá tuyệt đối trong kỳ" if metrics["period_change"] > 0 else "Giá không đổi trong kỳ"],
         ["Thanh khoản TB", metrics["avg_volume_million"], "triệu cp/phiên", "Khối lượng giao dịch bình quân mỗi phiên"],
         ["Cao nhất kỳ", metrics["period_high"], "VND/cp", f"Ghi nhận ngày {metrics['period_high_date']}"],
         ["Thấp nhất kỳ", metrics["period_low"], "VND/cp", f"Ghi nhận ngày {metrics['period_low_date']}"],
         ["Drawdown lớn nhất", metrics["max_drawdown"], "%", f"Ghi nhận ngày {metrics['max_drawdown_date']}"],
-        ["RSI14 cuối kỳ", _safe_value(metrics["rsi14"]), "điểm", metrics["rsi_comment"]],
+        ["RSI14 cuối kỳ", _safe_value(metrics["rsi14"], "N/A"), "điểm", metrics["rsi_comment"]],
     ]
 
     _ensure_template_rows(ws, 5, 5, len(kpi_rows), 10)
@@ -366,7 +435,7 @@ def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd
         ws.cell(row, 2).number_format = NUMBER_FORMAT_PERCENT if row in [7, 12] else NUMBER_FORMAT_PRICE if row not in [9, 13] else NUMBER_FORMAT_DECIMAL
 
     monthly_start = 17
-    headers = ["Tháng", "Số phiên", "Giá đầu", "Giá cuối", "Hiệu suất tháng", "KL TB (triệu cp)", "Cao nhất", "Thấp nhất", "Nhận xét"]
+    headers = ["Tháng", "Số phiên", "Giá mốc", "Giá cuối", "Hiệu suất tháng", "KL TB (triệu cp)", "Cao nhất", "Thấp nhất", "Nhận xét"]
     for c_idx, header in enumerate(headers, 1):
         _set_value(ws, monthly_start, c_idx, header)
 
@@ -448,28 +517,34 @@ def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd
             ws.cell(target_row, col).number_format = NUMBER_FORMAT_VOLUME
 
 
-def _write_data_issues(ws, data: pd.DataFrame, history_source: str) -> None:
+def _write_data_issues(ws, history_source: str, quality: Dict[str, int]) -> None:
     _clean_sheet_values(ws, 1, max(ws.max_row, 30), 1, 5)
     headers = ["Mức độ", "Vấn đề dữ liệu", "Trạng thái", "Mô tả / tác động", "Hành động"]
     for col_idx, header in enumerate(headers, 1):
         ws.cell(1, col_idx).value = header
 
-    duplicated_dates = int(data["time"].duplicated().sum())
-    missing_critical = int(data[["open", "high", "low", "close", "volume"]].isna().sum().sum())
+    duplicated = quality.get("duplicatedDates", 0)
+    fixes = []
+    if quality.get("missingClose"):
+        fixes.append(f"loại {quality['missingClose']} dòng thiếu giá đóng cửa")
+    if quality.get("filledPrices"):
+        fixes.append(f"lấp {quality['filledPrices']} ô giá mở/cao/thấp bằng giá đóng cửa")
+    if quality.get("filledVolume"):
+        fixes.append(f"ghi 0 cho {quality['filledVolume']} phiên thiếu khối lượng")
 
     issues = [
         [
             "Thông tin",
-            "Chỉ số rolling đầu kỳ bị trống",
+            "Dữ liệu khởi động cho chỉ số",
             "Hợp lệ",
-            "MA5/MA10/MA20, volatility, RSI14 và Volume MA cần đủ số phiên lịch sử nên các dòng đầu kỳ bị trống. Đây là đặc điểm tính toán bình thường, không phải lỗi dữ liệu.",
-            "Giữ nguyên và ghi chú",
+            "MA, RSI14, biến động được tính kèm dữ liệu trước ngày bắt đầu. Ô trống chỉ xuất hiện khi mã chưa đủ lịch sử.",
+            "Giữ nguyên",
         ],
         [
             "Thông tin",
             "Nguồn OHLCV thực tế",
             history_source.upper(),
-            "Một nguồn được khóa xuyên suốt các đoạn của lần export. OHLCV lịch sử đã điều chỉnh theo sự kiện quyền.",
+            "Một nguồn được khóa xuyên suốt các đoạn của lần export. Theo vnstock, giá lịch sử đã điều chỉnh theo sự kiện quyền.",
             "Dùng nguồn này khi so sánh các lần xuất",
         ],
         [
@@ -480,18 +555,18 @@ def _write_data_issues(ws, data: pd.DataFrame, history_source: str) -> None:
             "Đối chiếu nguồn chính thức nếu cần xác minh",
         ],
         [
-            "Đã kiểm tra",
+            "Đã kiểm tra" if not duplicated else "Cần lưu ý",
             "Ngày giao dịch trùng lặp",
-            "Không phát hiện" if duplicated_dates == 0 else f"Có {duplicated_dates} dòng trùng",
-            "Không phát hiện ngày giao dịch bị trùng trong phạm vi dữ liệu đã xử lý." if duplicated_dates == 0 else "Có ngày giao dịch bị trùng, cần kiểm tra lại dữ liệu nguồn.",
-            "Không cần xử lý" if duplicated_dates == 0 else "Kiểm tra dữ liệu nguồn/API",
+            "Không phát hiện" if not duplicated else f"Đã loại {duplicated} dòng",
+            "Kiểm tra trên dữ liệu thô trong kỳ." if not duplicated else "Chỉ giữ dòng đầu tiên của mỗi ngày.",
+            "Không cần xử lý" if not duplicated else "Kiểm tra lại với nguồn dữ liệu",
         ],
         [
-            "Đã kiểm tra",
-            "Lỗi công thức thường gặp trong workbook",
-            "Không phát hiện trong file mới" if missing_critical == 0 else "Cần kiểm tra",
-            "Không phát hiện lỗi công thức trong file mới khi kiểm tra các dạng lỗi phổ biến của Excel. Workbook được tái tạo bằng giá trị sạch và định dạng lại để tránh lỗi repair/format từ file cũ." if missing_critical == 0 else f"Có {missing_critical} giá trị OHLCV bị thiếu sau chuẩn hóa.",
-            "Không cần xử lý" if missing_critical == 0 else "Kiểm tra lại dữ liệu đầu vào",
+            "Đã kiểm tra" if not fixes else "Cần lưu ý",
+            "Dữ liệu OHLCV bị thiếu",
+            "Không phát hiện" if not fixes else "Đã xử lý",
+            "Kiểm tra trên dữ liệu thô trong kỳ." if not fixes else "Đã " + "; ".join(fixes) + ".",
+            "Không cần xử lý" if not fixes else "Đối chiếu các phiên này nếu cần độ chính xác cao",
         ],
     ]
 
@@ -499,6 +574,7 @@ def _write_data_issues(ws, data: pd.DataFrame, history_source: str) -> None:
     for r_idx, row_values in enumerate(issues, 2):
         for c_idx, value in enumerate(row_values, 1):
             _set_value(ws, r_idx, c_idx, value)
+    _resize_tables(ws, len(issues) + 1)
 
 
 def _write_change_log(ws, metrics: Dict[str, Any]) -> None:
@@ -507,22 +583,21 @@ def _write_change_log(ws, metrics: Dict[str, Any]) -> None:
     for col_idx, header in enumerate(headers, 1):
         ws.cell(1, col_idx).value = header
 
-    today = metrics["completed_date"]
     logs = [
-        [today, "Toàn bộ workbook", "Tái tạo workbook mới từ dữ liệu nguồn để giảm rủi ro lỗi Excel [Repaired].", "File trước bị vỡ layout và có dấu hiệu lỗi định dạng/chart/object."],
-        [today, "Executive Summary", "Thiết kế lại từ đầu theo layout quản lý: tiêu đề, phụ đề, KPI cards, bullet points, bảng nhận xét và đề xuất hành động.", "Ưu tiên khả năng đọc ở zoom 100%, không để chữ bị cắt/chồng."],
-        [today, "Dashboard quản trị", "Tạo lại KPI cards và biểu đồ xu hướng/hiệu suất/thanh khoản, không để helper data lộ trên dashboard.", "Dashboard sạch, gọn, phù hợp trình bày cho cấp quản lý."],
-        [today, "Dữ liệu sạch", "Chuẩn hóa ngày tháng, số tiền, phần trăm, khối lượng; thêm table filter và freeze header.", "Dữ liệu dễ kiểm tra, dễ lọc và đúng định dạng."],
-        [today, "Data Issues", "Bổ sung sheet ghi chú vấn đề dữ liệu và trạng thái xử lý.", "Minh bạch các giới hạn dữ liệu."],
-        [today, "Phân tích", "Bổ sung bảng KPI, monthly summary, top/bottom phiên biến động.", "Tăng tính phân tích và khả năng giải thích số liệu."],
-        [today, "Dashboard quản trị", "Chỉnh lại biểu đồ: bỏ đường MA20 giai đoạn chưa đủ dữ liệu, chuẩn hóa trục ngày và đơn vị thanh khoản theo triệu cổ phiếu.", "Tăng khả năng đọc, tránh hiểu nhầm do trục ngày/đơn vị hiển thị không rõ."],
-        [today, "Dữ liệu sạch", "Bổ sung cột 'Ngày biểu đồ' để trục thời gian trên chart hiển thị dạng ngày thay vì serial number.", "Cải thiện khả năng đọc dashboard, không ảnh hưởng dữ liệu gốc."],
+        [
+            metrics["completed_date"],
+            "Toàn bộ workbook",
+            f"Xuất báo cáo {metrics['symbol']}: {metrics['trading_days']} phiên, "
+            f"{metrics['start_date']} - {metrics['end_date']}.",
+            f"Dữ liệu OHLCV từ nguồn {metrics['history_source'].upper()}.",
+        ],
     ]
 
     _ensure_template_rows(ws, 2, 2, len(logs), 4)
     for r_idx, row_values in enumerate(logs, 2):
         for c_idx, value in enumerate(row_values, 1):
             _set_value(ws, r_idx, c_idx, value)
+    _resize_tables(ws, len(logs) + 1)
 
 
 def _write_methodology(ws, history_source: str) -> None:
@@ -530,14 +605,19 @@ def _write_methodology(ws, history_source: str) -> None:
     rows = [
         ["Mục", "Cách hiểu", "Ghi chú"],
         ["Hiệu suất kỳ", "(Giá đóng cửa cuối kỳ / Giá đóng cửa đầu kỳ) - 1", "Đo mức tăng/giảm cả kỳ."],
+        ["Hiệu suất tháng", "(Giá đóng cửa cuối tháng / Giá mốc) - 1",
+         "Giá mốc là đóng cửa cuối tháng trước; nếu kỳ bắt đầu giữa tháng thì là phiên đầu kỳ."],
         ["Drawdown", "(Giá hiện tại / Đỉnh lũy kế) - 1", "Cho biết mức giảm từ đỉnh trong kỳ."],
         ["MA5/MA10/MA20", "Trung bình động 5/10/20 phiên", "Dùng để đọc xu hướng ngắn/trung hạn."],
-        ["RSI14", "Chỉ báo sức mạnh tương đối 14 phiên", "Khoảng 50 thường được xem là trung tính."],
+        ["RSI14", "Chỉ báo sức mạnh tương đối 14 phiên, làm mượt kiểu Wilder",
+         "Cùng công thức với web. Từ 70 là quá mua, từ 30 trở xuống là quá bán."],
         ["Thanh khoản TB", "Tổng khối lượng / số phiên", "Đơn vị trong báo cáo là triệu cp/phiên."],
-        ["Nguồn OHLCV", history_source.upper(), "Giữ cùng một nguồn trong lần xuất; OHLC đã điều chỉnh theo sự kiện quyền."],
+        ["Nguồn OHLCV", history_source.upper(),
+         "Giữ cùng một nguồn trong lần xuất; theo vnstock, giá đã điều chỉnh theo sự kiện quyền."],
         ["Giới hạn", "Báo cáo dựa trên dữ liệu có sẵn trong workbook.", "Không thay thế thẩm định hoặc nguồn dữ liệu chính thức."],
     ]
     _ensure_template_rows(ws, 1, 1, len(rows), 3)
     for r_idx, row_values in enumerate(rows, 1):
         for c_idx, value in enumerate(row_values, 1):
             _set_value(ws, r_idx, c_idx, value)
+    _resize_tables(ws, len(rows))

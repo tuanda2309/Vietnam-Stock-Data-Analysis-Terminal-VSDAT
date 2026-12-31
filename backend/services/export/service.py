@@ -5,7 +5,8 @@ from datetime import timedelta
 import pandas as pd
 from flask import current_app
 
-from utils.dataframe_utils import prepare_ohlcv_dataframe
+from services.data_sources import fetch_equity_ohlcv
+from utils.dataframe_utils import prepare_ohlcv_dataframe, summarize_ohlcv_quality
 from utils.validators import MAX_EXPORT_ROWS, validate_date_range, validate_symbol
 
 from .data_preparation import _prepare_analysis_dataframe
@@ -14,7 +15,11 @@ from .stock_api import get_stock_api
 from .workbook_builder import _build_excel_report_from_template
 
 
-def _fetch_ohlcv_in_chunks(stock_api, start_obj, end_obj):
+# Lấy thêm dữ liệu trước ngày bắt đầu để MA, RSI, % thay đổi của các dòng đầu kỳ đúng.
+WARMUP_CALENDAR_DAYS = 400
+
+
+def _fetch_ohlcv_in_chunks(symbol, start_obj, end_obj):
     """Fetch long export ranges in bounded, inclusive date windows."""
     cursor = start_obj.date()
     final_day = end_obj.date()
@@ -33,9 +38,12 @@ def _fetch_ohlcv_in_chunks(stock_api, start_obj, end_obj):
             "interval": "1D",
         }
         if history_source:
-            query["source"] = history_source
-        frame = stock_api.ohlcv(**query)
-        reported_source = getattr(frame, "attrs", {}).get("source") if frame is not None else None
+            frame = get_stock_api(symbol).ohlcv(source=history_source, **query)
+        else:
+            frame = fetch_equity_ohlcv(symbol, **query)  # chọn nguồn đang dùng được
+        # Chỉ khóa nguồn theo đoạn có dữ liệu: đoạn rỗng (mã chưa niêm yết) không tính.
+        has_rows = frame is not None and not frame.empty
+        reported_source = getattr(frame, "attrs", {}).get("source") if has_rows else None
         if reported_source:
             reported_source = str(reported_source).strip().lower()
             if history_source and reported_source != history_source:
@@ -73,8 +81,8 @@ def create_excel_report(symbol: str, start_date: str, end_date: str):
             return None, None, {"error": date_error}, 400
 
         try:
-            stock_api = get_stock_api(symbol_upper)
-            raw_df = _fetch_ohlcv_in_chunks(stock_api, start_obj, end_obj)
+            fetch_start = start_obj - timedelta(days=WARMUP_CALENDAR_DAYS)
+            raw_df = _fetch_ohlcv_in_chunks(symbol_upper, fetch_start, end_obj)
         except Exception:
             current_app.logger.exception(
                 "Không lấy được dữ liệu lịch sử cho mã %s trong khoảng %s đến %s",
@@ -102,13 +110,11 @@ def create_excel_report(symbol: str, start_date: str, end_date: str):
 
         start_ts = pd.Timestamp(start_obj)
         end_exclusive = pd.Timestamp(end_obj) + pd.Timedelta(days=1)
-        df = df[
-            (df["time"] >= start_ts) & (df["time"] < end_exclusive)
-        ].reset_index(drop=True)
-        if df.empty:
+        range_rows = int(((df["time"] >= start_ts) & (df["time"] < end_exclusive)).sum())
+        if range_rows == 0:
             return None, None, {"error": f"Không có dữ liệu trong khoảng ngày đã chọn cho mã {symbol_upper}."}, 404
 
-        if len(df) > MAX_EXPORT_ROWS:
+        if range_rows > MAX_EXPORT_ROWS:
             return (
                 None,
                 None,
@@ -116,7 +122,7 @@ def create_excel_report(symbol: str, start_date: str, end_date: str):
                 400,
             )
 
-        data = _prepare_analysis_dataframe(df)
+        data = _prepare_analysis_dataframe(df, start_ts, end_exclusive)
         if data.empty:
             return None, None, {"error": f"Dữ liệu sau chuẩn hóa bị trống cho mã {symbol_upper}."}, 404
 
@@ -125,6 +131,7 @@ def create_excel_report(symbol: str, start_date: str, end_date: str):
             symbol_upper,
             data,
             history_source=history_source,
+            quality=summarize_ohlcv_quality(raw_df, start_obj.date(), end_obj.date()),
         )
         filename = _build_filename(symbol_upper, start_obj, end_obj)
         return excel_file, filename, None, 200

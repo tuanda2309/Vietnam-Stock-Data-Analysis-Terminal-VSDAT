@@ -145,13 +145,13 @@ def _center_all_report_tables(wb, data_rows: int, monthly_rows: int) -> None:
             f"A1:U{data_rows + 1}",
         ],
         "Data Issues": [
-            "A1:E5",
+            "A1:E6",
         ],
         "Change Log": [
-            "A1:D9",
+            "A1:D2",
         ],
         "Phương pháp": [
-            "A1:C7",
+            "A1:C9",
         ],
     }
 

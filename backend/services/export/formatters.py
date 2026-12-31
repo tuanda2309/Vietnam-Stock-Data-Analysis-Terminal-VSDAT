@@ -49,6 +49,12 @@ def _format_signed_price_text(value: Any) -> str:
     return f"{sign}{number:,.0f}"
 
 
+def _format_rsi_text(value: Any) -> str:
+    if value is None or pd.isna(value):
+        return "N/A"
+    return f"{float(value):.1f}"
+
+
 def _format_percent_text(value: Any) -> str:
     if value is None or pd.isna(value):
         return "N/A"

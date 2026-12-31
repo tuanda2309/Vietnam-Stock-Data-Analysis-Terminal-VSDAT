@@ -22,6 +22,7 @@ def _build_excel_report_from_template(
     symbol_upper: str,
     data: pd.DataFrame,
     history_source: str = "unknown",
+    quality: dict | None = None,
 ) -> BytesIO:
     wb = _load_template_workbook()
 
@@ -45,7 +46,7 @@ def _build_excel_report_from_template(
     _write_executive_summary(wb["Executive Summary"], metrics)
     _write_clean_data(wb["Dữ liệu sạch"], data)
     _write_analysis(wb["Phân tích"], metrics, data, monthly)
-    _write_data_issues(wb["Data Issues"], data, history_source)
+    _write_data_issues(wb["Data Issues"], history_source, quality or {})
     _write_change_log(wb["Change Log"], metrics)
     _write_methodology(wb["Phương pháp"], history_source)
     _write_dashboard(wb["Dashboard quản trị"], metrics, monthly, len(data))
