@@ -6,6 +6,7 @@ SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{1,10}$")
 MAX_EXPORT_DAYS = 365 * 10
 MAX_EXPORT_ROWS = 10000
 VN_TZ = timezone(timedelta(hours=7))
+INDEX_SYMBOLS = {"VNINDEX", "VN30", "VN100", "HNXINDEX", "HNX30", "UPCOMINDEX"}
 
 
 def validate_symbol(symbol):
@@ -17,6 +18,9 @@ def validate_symbol(symbol):
 
     if not SYMBOL_PATTERN.fullmatch(symbol_upper):
         return None, "Mã cổ phiếu không hợp lệ. Chỉ nhập chữ cái/số, tối đa 10 ký tự."
+
+    if symbol_upper in INDEX_SYMBOLS:
+        return None, "Chỉ hỗ trợ mã cổ phiếu/ETF, không hỗ trợ mã chỉ số."
 
     return symbol_upper, None
 

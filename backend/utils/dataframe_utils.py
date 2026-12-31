@@ -49,3 +49,26 @@ def prepare_ohlcv_dataframe(df, multiply_price_by_1000=True):
     df["volume"] = df["volume"].fillna(0).clip(lower=0)
 
     return df[["time", "open", "high", "low", "close", "volume"]]
+
+
+def summarize_ohlcv_quality(df, start_date, end_date):
+    """Đếm vấn đề trong dữ liệu THÔ của khoảng ngày, trước khi bị lọc/lấp ở trên."""
+    result = {"duplicatedDates": 0, "missingClose": 0, "filledPrices": 0, "filledVolume": 0}
+    if df is None or getattr(df, "empty", True) or "time" not in df.columns:
+        return result
+
+    days = pd.to_datetime(df["time"], errors="coerce").map(lambda t: None if pd.isna(t) else t.date())
+    df = df[days.map(lambda d: d is not None and start_date <= d <= end_date)]
+    if df.empty:
+        return result
+
+    values = {
+        col: pd.to_numeric(df[col], errors="coerce") if col in df.columns else pd.Series(np.nan, index=df.index)
+        for col in OHLCV_COLUMNS
+    }
+    has_close = values["close"].notna()
+    result["duplicatedDates"] = int(days.loc[df.index].duplicated().sum())
+    result["missingClose"] = int((~has_close).sum())
+    result["filledPrices"] = int(sum(values[c][has_close].isna().sum() for c in ["open", "high", "low"]))
+    result["filledVolume"] = int(values["volume"][has_close].isna().sum())
+    return result

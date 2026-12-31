@@ -33,21 +33,22 @@ def calculate_macd(series, fast=12, slow=26, signal=9):
 
 def calculate_bollinger_bands(series, window=20, num_sd=2):
     series = pd.to_numeric(series, errors="coerce")
-    ma = series.rolling(window=window, min_periods=1).mean()
-    sd = series.rolling(window=window, min_periods=2).std().fillna(0)
+    ma = series.rolling(window=window).mean()
+    # Bollinger chuẩn (TradingView, v.v.) dùng độ lệch chuẩn tổng thể, ddof=0.
+    sd = series.rolling(window=window).std(ddof=0)
     upper_band = ma + (sd * num_sd)
     lower_band = ma - (sd * num_sd)
     return upper_band, lower_band
 
 def add_technical_indicators(df):
-    """Thêm MA, RSI, MACD, Bollinger, Volume trung bình. Có fallback khi chưa đủ MA200."""
+    """Thêm MA, RSI, MACD, Bollinger, Volume trung bình. MA chỉ có khi đã đủ số phiên."""
     df = df.copy()
     close = df["close"]
 
-    df["MA20"] = close.rolling(window=20, min_periods=1).mean()
-    df["MA50"] = close.rolling(window=50, min_periods=1).mean()
-    df["MA100"] = close.rolling(window=100, min_periods=1).mean()
-    df["MA200"] = close.rolling(window=200, min_periods=1).mean()
+    df["MA20"] = close.rolling(window=20).mean()
+    df["MA50"] = close.rolling(window=50).mean()
+    df["MA100"] = close.rolling(window=100).mean()
+    df["MA200"] = close.rolling(window=200).mean()
     df["RSI"] = calculate_rsi(close, 14)
 
     macd_line, signal_line, hist = calculate_macd(close)

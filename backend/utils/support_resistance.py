@@ -5,10 +5,41 @@ from utils.helpers import safe_float, round_number, round_price_vn
 # HỖ TRỢ / KHÁNG CỰ
 # ==========================================================
 
-def find_support_resistance(df, current_price, lookback=120):
+# Đỉnh/đáy swing phải là cực trị so với 5 nến mỗi bên. Pivot 2 nến quá yếu: biến động
+# thường ngày cũng "thủng" nên cảnh báo cắt lỗ sẽ báo liên tục.
+PIVOT_WINDOW = 5
+
+
+def _nearest_levels(history, lookback):
     """
-    Tìm hỗ trợ/kháng cự gần nhất bằng pivot low/high đơn giản.
-    Nếu không có pivot phù hợp thì fallback bằng min/max 60 phiên gần nhất.
+    Mức hỗ trợ/kháng cự quanh giá đóng cửa CUỐI của `history`, bằng pivot low/high.
+    Nếu không có pivot phù hợp thì dùng min/max 60 phiên gần nhất.
+    """
+    recent = history.tail(lookback).reset_index(drop=True)
+    anchor = safe_float(recent["close"].iloc[-1])
+    lows = recent["low"].astype(float).values
+    highs = recent["high"].astype(float).values
+
+    pivot_lows = []
+    pivot_highs = []
+    for i in range(PIVOT_WINDOW, len(recent) - PIVOT_WINDOW):
+        if lows[i] <= lows[i - PIVOT_WINDOW : i + PIVOT_WINDOW + 1].min():
+            pivot_lows.append(lows[i])
+        if highs[i] >= highs[i - PIVOT_WINDOW : i + PIVOT_WINDOW + 1].max():
+            pivot_highs.append(highs[i])
+
+    supports = [x for x in pivot_lows if x <= anchor]
+    resistances = [x for x in pivot_highs if x >= anchor]
+
+    support = max(supports) if supports else recent["low"].tail(60).min()
+    resistance = min(resistances) if resistances else recent["high"].tail(60).max()
+    return safe_float(support), safe_float(resistance)
+
+
+def find_support_resistance(completed, current_price, lookback=120, exchange=None, symbol=None):
+    """
+    `completed` chỉ gồm các phiên TRƯỚC phiên hiện tại. Mức giá được xác lập từ đó rồi
+    mới so với giá hiện tại, nhờ vậy mới phát hiện được thủng hỗ trợ và breakout.
     """
     result = {
         "supportNearest": None,
@@ -18,46 +49,19 @@ def find_support_resistance(df, current_price, lookback=120):
     }
 
     current_price = safe_float(current_price)
-    if current_price is None or df is None or df.empty:
+    if current_price is None or current_price <= 0 or completed is None or completed.empty:
         return result
 
-    recent = df.tail(lookback).copy().reset_index(drop=True)
-    if recent.empty:
-        return result
-
-    lows = recent["low"].astype(float).values
-    highs = recent["high"].astype(float).values
-
-    pivot_lows = []
-    pivot_highs = []
-    for i in range(2, len(recent) - 2):
-        if lows[i] <= lows[i - 1] and lows[i] <= lows[i - 2] and lows[i] <= lows[i + 1] and lows[i] <= lows[i + 2]:
-            pivot_lows.append(lows[i])
-        if highs[i] >= highs[i - 1] and highs[i] >= highs[i - 2] and highs[i] >= highs[i + 1] and highs[i] >= highs[i + 2]:
-            pivot_highs.append(highs[i])
-
-    supports = [x for x in pivot_lows if x <= current_price * 1.01]
-    resistances = [x for x in pivot_highs if x >= current_price * 0.99]
-
-    if supports:
-        support = max(supports)
-    else:
-        support = recent.tail(min(60, len(recent)))["low"].min()
-
-    if resistances:
-        resistance = min(resistances)
-    else:
-        resistance = recent.tail(min(60, len(recent)))["high"].max()
-
-    support = safe_float(support)
-    resistance = safe_float(resistance)
+    support, resistance = _nearest_levels(completed, lookback)
 
     if support is not None:
-        result["supportNearest"] = round_price_vn(support)
-        result["distanceToSupportPercent"] = round_number(((current_price - support) / current_price) * 100, 2)
+        support = round_price_vn(support, exchange, symbol, mode="down")
+        result["supportNearest"] = support
+        result["distanceToSupportPercent"] = round_number((current_price - support) / current_price * 100, 2)
 
     if resistance is not None:
-        result["resistanceNearest"] = round_price_vn(resistance)
-        result["distanceToResistancePercent"] = round_number(((resistance - current_price) / current_price) * 100, 2)
+        resistance = round_price_vn(resistance, exchange, symbol, mode="up")
+        result["resistanceNearest"] = resistance
+        result["distanceToResistancePercent"] = round_number((resistance - current_price) / current_price * 100, 2)
 
     return result

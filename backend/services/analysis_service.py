@@ -31,6 +31,10 @@ def get_signal_text(action):
     }
     return mapping.get(action, mapping["WATCH"])
 
+WEAK_SCORE_CUT_LOSS_SUMMARY = (
+    "Điểm kỹ thuật rất yếu. Nên hạn chế rủi ro và cân nhắc thoát vị thế nếu đang nắm giữ."
+)
+
 def classify_action(score):
     if score >= 75:
         return "BUY"
@@ -54,7 +58,6 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
     rsi = safe_float(technical.get("rsi14"))
     macd = safe_float(technical.get("macd"))
     macd_signal = safe_float(technical.get("macdSignal"))
-    macd_hist = safe_float(technical.get("macdHistogram"))
     volume = safe_float(technical.get("volume"))
     avg_volume20 = safe_float(technical.get("avgVolume20"))
     support = safe_float(levels.get("supportNearest"))
@@ -78,6 +81,8 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
     if price is not None and ma50 is not None and price > ma50:
         score += 8
         reasons.append("Giá hiện tại cao hơn MA50")
+    elif ma50 is None:
+        warnings.append("Chưa đủ 50 phiên để tính MA50")
     else:
         warnings.append("Giá chưa vượt MA50 nên xu hướng trung hạn chưa thật sự mạnh")
 
@@ -110,36 +115,35 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
             score += 3
             warnings.append(f"RSI {round(rsi, 2)} dưới 30, quá bán nhưng chưa nên mua nếu chưa có tín hiệu hồi")
 
-    # C. MACD: 15 điểm
+    # C. MACD: 15 điểm (MACD > Signal cũng chính là Histogram dương nên chỉ chấm một lần)
     if macd is not None and macd_signal is not None:
         if macd > macd_signal:
-            score += 8
+            score += 12
             reasons.append("MACD đang cao hơn Signal")
         else:
             warnings.append("MACD đang thấp hơn Signal")
 
-    if macd_hist is not None:
-        if macd_hist > 0:
-            score += 4
-            reasons.append("MACD Histogram đang dương")
-        else:
-            warnings.append("MACD Histogram chưa tích cực")
-
-    try:
-        if df is not None and len(df) >= 2:
-            prev_hist = safe_float(df.iloc[-2]["MACD_Histogram"])
-            if prev_hist is not None and macd_hist is not None and macd_hist > prev_hist:
-                score += 3
-                reasons.append("MACD Histogram đang cải thiện so với phiên trước")
-    except Exception:
-        pass
+    if df is not None and len(df) >= 2:
+        hist_now = safe_float(df.iloc[-1].get("MACD_Histogram"))
+        hist_prev = safe_float(df.iloc[-2].get("MACD_Histogram"))
+        if hist_now is not None and hist_prev is not None and hist_now > hist_prev:
+            score += 3
+            reasons.append("MACD Histogram đang cải thiện so với phiên trước")
 
     # D. Volume: 15 điểm
-    strong_volume = False
+    # Breakout cần khối lượng thật của hôm nay. Còn chấm điểm volume khi phiên chưa đóng
+    # thì dùng phiên đã hoàn tất gần nhất, để tín hiệu không đổi chỉ vì giờ xem.
+    strong_volume = (
+        volume is not None and avg_volume20 is not None and avg_volume20 > 0 and volume > avg_volume20 * 1.2
+    )
+    if technical.get("volumeIsPartial") and not strong_volume:
+        volume = safe_float(technical.get("previousVolume"))
+        avg_volume20 = safe_float(technical.get("previousAvgVolume20"))
+        warnings.append("Phiên hôm nay chưa đóng nên khối lượng được đánh giá theo phiên đã hoàn tất gần nhất")
+
     if volume is not None and avg_volume20 is not None and avg_volume20 > 0:
         if volume > avg_volume20 * 1.2:
             score += 15
-            strong_volume = True
             reasons.append("Volume cao hơn trung bình 20 phiên, dòng tiền đang tốt")
         elif volume >= avg_volume20:
             score += 10
@@ -157,6 +161,9 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
         breakout = True
         reasons.append("Giá vượt kháng cự kèm volume mạnh, có dấu hiệu breakout")
     else:
+        if price is not None and resistance is not None and price > resistance:
+            warnings.append("Giá vượt kháng cự nhưng khối lượng chưa xác nhận")
+
         if dist_support is not None:
             if 0 <= dist_support <= 3:
                 score += 8
@@ -206,13 +213,17 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
         warnings.append("Chưa đủ dữ liệu để tính Risk/Reward")
 
     # Điều kiện ưu tiên rủi ro
-    if price is not None and stop_loss is not None and price < stop_loss:
+    breached = price is not None and support is not None and price < support
+    below_stop = price is not None and stop_loss is not None and price < stop_loss
+    strong_breach = breached and price < support * 0.98
+
+    if below_stop:
         score = min(score, 25)
         warnings.append("Giá đã thủng stop loss tham khảo")
-    elif price is not None and support is not None and price < support * 0.98:
+    elif strong_breach:
         score = min(score, 28)
         warnings.append("Giá thủng hỗ trợ mạnh, ưu tiên quản trị rủi ro")
-    elif price is not None and support is not None and price < support:
+    elif breached:
         score = min(score, 38)
         warnings.append("Giá đã thủng hỗ trợ gần nhất")
 
@@ -227,14 +238,15 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
     score = int(max(0, min(100, round(score))))
     action = classify_action(score)
 
-    if price is not None and stop_loss is not None and price < stop_loss:
-        action = "CUT_LOSS"
-    elif price is not None and support is not None and price < support * 0.98:
+    if below_stop or strong_breach:
         action = "CUT_LOSS"
     elif rsi is not None and rsi > 70 and dist_resistance is not None and 0 <= dist_resistance <= 3 and action == "BUY":
         action = "WATCH"
 
     text = get_signal_text(action)
+    summary = text["summary"]
+    if action == "CUT_LOSS" and not (breached or below_stop):
+        summary = WEAK_SCORE_CUT_LOSS_SUMMARY
     # warnings.append(RISK_WARNING)
 
     # Loại trùng lặp nhưng giữ thứ tự
@@ -246,13 +258,13 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
             "action": action,
             "confidence": score,
             "title": text["title"],
-            "summary": text["summary"],
+            "summary": summary,
         },
         "reasons": reasons,
         "warnings": warnings,
     }
 
-def build_suggested_order(signal_action, current_price, risk_management, levels, market):
+def build_suggested_order(signal_action, current_price, risk_management, levels, market, exchange=None, symbol=None):
     """Sinh lệnh gợi ý ưu tiên LO cho người mới."""
     entry = risk_management.get("entryZone", {}) or {}
     take_profit = risk_management.get("takeProfitZone", {}) or {}
@@ -276,12 +288,12 @@ def build_suggested_order(signal_action, current_price, risk_management, levels,
     elif signal_action == "SELL":
         action = "SELL_LIMIT"
         buy_price = None
-        sell_price = round_price_vn(current_price) or take_profit.get("from")
+        sell_price = round_price_vn(current_price, exchange, symbol) or take_profit.get("from")
         note = "Cân nhắc bán LO hoặc giảm tỷ trọng. Không ưu tiên ATO/ATC cho người mới nếu chưa có kế hoạch rõ ràng."
     elif signal_action == "CUT_LOSS":
         action = "CUT_LOSS"
         buy_price = None
-        sell_price = round_price_vn(current_price)
+        sell_price = round_price_vn(current_price, exchange, symbol)
         note = "Ưu tiên bảo toàn vốn. Có thể đặt LO quanh giá hiện tại; nếu thủng hỗ trợ mạnh và cần thoát nhanh thì cân nhắc MP, nhưng MP có thể khớp giá xấu."
 
     return {
