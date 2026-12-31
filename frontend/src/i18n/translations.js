@@ -56,7 +56,7 @@ export const translations = {
     },
     signal: {
       signal: 'Tín hiệu',
-      confidence: 'Độ tin cậy',
+      confidence: 'Điểm tín hiệu',
       conclusion: 'Kết luận',
       quickSummary: 'Tóm tắt nhanh',
       quickSummaryText: 'Không có tín hiệu nào đảm bảo thắng. Luôn đặt điểm cắt lỗ trước khi vào lệnh.',
@@ -193,7 +193,7 @@ export const translations = {
     },
     signal: {
       signal: 'Signal',
-      confidence: 'Confidence',
+      confidence: 'Signal score',
       conclusion: 'Conclusion',
       quickSummary: 'Quick Summary',
       quickSummaryText: 'No signal guarantees success. Always define a stop-loss level before entering a trade.',

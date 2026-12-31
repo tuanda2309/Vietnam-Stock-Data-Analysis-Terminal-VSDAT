@@ -27,7 +27,7 @@ function SignalCard({ signal, actionStyle }) {
               {translatedAction}
             </span>
             <span className='text-slate-400 text-sm font-medium'>{t('signal.confidence')}</span>
-            <span className={`text-2xl font-extrabold ${actionStyle.text}`}>{signal.confidence ?? '--'}%</span>
+            <span className={`text-2xl font-extrabold ${actionStyle.text}`}>{signal.confidence ?? '--'}/100</span>
           </div>
           <h2 className='text-2xl md:text-3xl font-extrabold text-slate-100'>
             {translatedTitle}

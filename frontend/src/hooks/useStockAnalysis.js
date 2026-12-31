@@ -95,18 +95,18 @@ const extractErrorMessage = async (err, fallbackMessage) => {
 
 const normalizeStockResponse = (data) => {
   const currentPrice = toNumberOrNull(data?.currentPrice ?? data?.current_price ?? data?.close);
-  const previousClose = toNumberOrNull(
-    data?.previousClose ?? data?.previous_close ?? data?.referencePrice ?? data?.reference_price
-  );
+  const previousClose = toNumberOrNull(data?.previousClose ?? data?.previous_close);
+  // Giá tham chiếu có thể khác giá đóng cửa trước (UPCoM, ngày không hưởng quyền).
+  const referencePrice = toNumberOrNull(data?.referencePrice ?? data?.reference_price) ?? previousClose;
 
   let priceChange = toNumberOrNull(data?.priceChange ?? data?.price_change ?? data?.change);
-  if (priceChange === null && currentPrice !== null && previousClose !== null) {
-    priceChange = currentPrice - previousClose;
+  if (priceChange === null && currentPrice !== null && referencePrice !== null) {
+    priceChange = currentPrice - referencePrice;
   }
 
   let percentChange = toNumberOrNull(data?.percentChange ?? data?.changePercent ?? data?.price_change_percent);
-  if (percentChange === null && priceChange !== null && previousClose) {
-    percentChange = (priceChange / previousClose) * 100;
+  if (percentChange === null && priceChange !== null && referencePrice) {
+    percentChange = (priceChange / referencePrice) * 100;
   }
 
   const status = data?.status || getStatusFromChange(priceChange);
@@ -117,7 +117,7 @@ const normalizeStockResponse = (data) => {
     ...data,
     currentPrice,
     previousClose,
-    referencePrice: previousClose,
+    referencePrice,
     priceChange,
     percentChange,
     change: priceChange,

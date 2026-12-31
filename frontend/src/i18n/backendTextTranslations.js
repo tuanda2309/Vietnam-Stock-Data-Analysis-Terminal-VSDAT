@@ -53,16 +53,29 @@ export const backendTextTranslations = {
     'Giá đã thủng hỗ trợ gần nhất': 'Price has broken the nearest support level',
     'RSI quá mua và giá gần kháng cự, không nên phát tín hiệu BUY mạnh': 'RSI is overbought and price is near resistance, so a strong BUY signal should not be issued',
     'Volume chưa xác nhận nên hạ tín hiệu từ BUY xuống WATCH': 'Volume has not confirmed the move, so the signal is downgraded from BUY to WATCH',
-    'Dữ liệu chưa đủ 200 phiên nên MA200 chỉ mang tính tham khảo theo dữ liệu hiện có': 'There are fewer than 200 sessions, so MA200 is only a reference based on the available data',
+    'Dữ liệu chưa đủ 200 phiên nên chưa tính được MA200': 'There are fewer than 200 sessions, so MA200 cannot be calculated yet',
+    'Chưa đủ 50 phiên để tính MA50': 'There are not enough sessions to calculate MA50',
+    'Giá vượt kháng cự nhưng khối lượng chưa xác nhận': 'Price is above resistance, but volume has not confirmed the move',
+    'Phiên hôm nay chưa đóng nên khối lượng được đánh giá theo phiên đã hoàn tất gần nhất': 'Today’s session is still open, so volume is assessed using the last completed session',
+    'Chưa lấy được giá tham chiếu chính thức; % thay đổi đang so với giá đóng cửa phiên trước (mã UPCoM có thể khác bảng điện)': 'The official reference price is unavailable, so % change is measured from the previous close (UPCoM stocks may differ from the price board)',
+    'Điểm kỹ thuật rất yếu. Nên hạn chế rủi ro và cân nhắc thoát vị thế nếu đang nắm giữ': 'The technical score is very weak. Limit risk and consider exiting if you hold this stock.',
     'Không lấy được dữ liệu thị trường chung': 'Unable to retrieve overall market data',
     'Không lấy được dữ liệu thị trường chung.': 'Unable to retrieve overall market data.',
     'Thông tin chỉ mang tính tham khảo, không phải khuyến nghị đầu tư. Người dùng cần tự chịu trách nhiệm với quyết định giao dịch.': 'This information is for reference only and is not investment advice. Users are responsible for their own trading decisions.',
 
     'Mã cổ phiếu không được để trống': 'Stock symbol cannot be empty',
+    'Mã cổ phiếu không hợp lệ. Chỉ nhập chữ cái/số, tối đa 10 ký tự': 'Invalid stock symbol. Use letters and numbers only, up to 10 characters',
+    'Chỉ hỗ trợ mã cổ phiếu/ETF, không hỗ trợ mã chỉ số': 'Only stock/ETF symbols are supported, not index symbols',
     'Định dạng ngày không hợp lệ. Vui lòng dùng YYYY-MM-DD': 'Invalid date format. Please use YYYY-MM-DD',
     'Ngày bắt đầu không được lớn hơn ngày kết thúc': 'Start date cannot be later than end date',
     'Hệ thống không hỗ trợ trích xuất dữ liệu ngày tương lai': 'The system does not support exporting future-date data',
     'Không có ghi chú lệnh gợi ý.': 'No suggested order note is available.',
+    'Khoảng ngày xuất Excel quá dài. Vui lòng chọn tối đa 10 năm': 'The export date range is too long. Please choose at most 10 years.',
+    'Nguồn dữ liệu chứng khoán tạm thời không phản hồi. Vui lòng thử lại sau': 'The market data source is not responding. Please try again later.',
+    'Không lấy được dữ liệu chứng khoán từ nguồn bên ngoài. Vui lòng thử lại sau': 'Unable to fetch market data from the external source. Please try again later.',
+    'Lỗi hệ thống khi phân tích mã cổ phiếu. Vui lòng thử lại sau': 'System error while analyzing the stock. Please try again later.',
+    'Lỗi hệ thống khi xuất Excel. Vui lòng thử lại sau': 'System error while exporting Excel. Please try again later.',
+    'Lỗi hệ thống máy chủ. Vui lòng thử lại sau': 'Server error. Please try again later.',
   },
 };
 
@@ -100,6 +113,16 @@ export const actionCodeTranslations = {
 const normalizeText = (text) => {
   return String(text).replace(/\s+/g, ' ').trim();
 };
+
+// So khớp không phụ thuộc dấu chấm cuối câu.
+const stripPeriod = (text) => text.replace(/\.+$/, '');
+
+const lookupByLanguage = Object.fromEntries(
+  Object.entries(backendTextTranslations).map(([language, entries]) => [
+    language,
+    Object.fromEntries(Object.entries(entries).map(([key, value]) => [stripPeriod(key), value])),
+  ])
+);
 
 const getFirstMatch = (text, regex) => {
   const match = text.match(regex);
@@ -169,6 +192,21 @@ function translateBackendTextByPattern(text, language) {
     return `No historical data is available to export for symbol ${noExportDataSymbol}.`;
   }
 
+  const emptyAfterCleaningSymbol = getFirstMatch(text, /^Dữ liệu sau chuẩn hóa bị trống cho mã\s+([A-Z0-9._-]+)$/);
+  if (emptyAfterCleaningSymbol) {
+    return `No usable data for symbol ${emptyAfterCleaningSymbol}.`;
+  }
+
+  const emptyRangeSymbol = getFirstMatch(text, /^Không có dữ liệu trong khoảng ngày đã chọn cho mã\s+([A-Z0-9._-]+)$/);
+  if (emptyRangeSymbol) {
+    return `No data in the selected date range for symbol ${emptyRangeSymbol}.`;
+  }
+
+  const maxExportRows = getFirstMatch(text, /^Dữ liệu export vượt quá\s+(\d+) dòng\. Vui lòng chọn khoảng ngày ngắn hơn$/);
+  if (maxExportRows) {
+    return `The export exceeds ${maxExportRows} rows. Please choose a shorter date range.`;
+  }
+
   const backendSystemError = getFirstMatch(text, /^Lỗi hệ thống Máy chủ Backend:\s*(.+)$/);
   if (backendSystemError) {
     return `Backend server error: ${backendSystemError}`;
@@ -186,9 +224,8 @@ export function translateBackendText(text, language) {
   if (text === null || text === undefined || text === '') return text;
   if (language === 'vi') return text;
 
-  const normalizedText = normalizeText(text);
-  const dictionary = backendTextTranslations[language] || {};
-  const exactTranslation = dictionary[normalizedText];
+  const normalizedText = stripPeriod(normalizeText(text));
+  const exactTranslation = lookupByLanguage[language]?.[normalizedText];
 
   if (exactTranslation) {
     return exactTranslation;
