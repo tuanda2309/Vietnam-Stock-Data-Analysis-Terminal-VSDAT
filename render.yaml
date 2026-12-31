@@ -22,6 +22,12 @@ services:
         sync: false
       - key: DNSE_API_SECRET
         sync: false
+      - key: SSI_API_KEY
+        sync: false
+      - key: SSI_API_SECRET
+        sync: false
+      - key: TRUST_CF_CONNECTING_IP
+        value: "true"
       - key: FLASK_ENV
         value: production
       - key: FRONTEND_URL

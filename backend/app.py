@@ -49,6 +49,7 @@ def create_app():
     limiter.init_app(app)
 
     @app.get("/health")
+    @limiter.exempt  # Render gọi /health vài giây một lần, không được tính vào hạn mức
     def health():
         return jsonify({"status": "ok", "service": "VSDAT backend"}), 200
 
