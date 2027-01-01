@@ -115,13 +115,22 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
             score += 3
             warnings.append(f"RSI {round(rsi, 2)} dưới 30, quá bán nhưng chưa nên mua nếu chưa có tín hiệu hồi")
 
-    # C. MACD: 15 điểm (MACD > Signal cũng chính là Histogram dương nên chỉ chấm một lần)
-    if macd is not None and macd_signal is not None:
-        if macd > macd_signal:
+    # C. MACD: 15 điểm (dùng giá trị chưa làm tròn trong df nếu có để tránh lệch khi gần nhau)
+    raw_macd = safe_float(df.iloc[-1].get("MACD")) if df is not None and len(df) >= 1 else None
+    raw_signal = safe_float(df.iloc[-1].get("Signal_Line")) if df is not None and len(df) >= 1 else None
+    cmp_macd = raw_macd if raw_macd is not None else macd
+    cmp_signal = raw_signal if raw_signal is not None else macd_signal
+
+    if cmp_macd is not None and cmp_signal is not None:
+        if cmp_macd > cmp_signal:
             score += 12
             reasons.append("MACD đang cao hơn Signal")
-        else:
+        elif cmp_macd < cmp_signal:
             warnings.append("MACD đang thấp hơn Signal")
+        else:
+            warnings.append("MACD đang đi ngang so với Signal")
+    else:
+        warnings.append("Chưa đủ dữ liệu để tính MACD")
 
     if df is not None and len(df) >= 2:
         hist_now = safe_float(df.iloc[-1].get("MACD_Histogram"))
@@ -153,6 +162,8 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
             warnings.append("Volume thấp hơn trung bình 20 phiên, tín hiệu chưa thật sự xác nhận")
         else:
             warnings.append("Volume yếu, không nên mua mạnh dù chỉ báo khác đẹp")
+    elif volume is not None and avg_volume20 is not None and avg_volume20 == 0:
+        warnings.append("Volume yếu, không nên mua mạnh dù chỉ báo khác đẹp")
 
     # E. Hỗ trợ / kháng cự: 15 điểm
     breakout = False
@@ -231,7 +242,12 @@ def analyze_signal(current_price, technical, levels, risk_management, market, df
         score = min(score, 70)
         warnings.append("RSI quá mua và giá gần kháng cự, không nên phát tín hiệu BUY mạnh")
 
-    if volume is not None and avg_volume20 is not None and volume < avg_volume20 and score >= 75 and not breakout:
+    volume_unconfirmed = (
+        volume is not None
+        and avg_volume20 is not None
+        and (avg_volume20 <= 0 or volume < avg_volume20)
+    )
+    if volume_unconfirmed and score >= 75 and not breakout:
         score = 72
         warnings.append("Volume chưa xác nhận nên hạ tín hiệu từ BUY xuống WATCH")
 

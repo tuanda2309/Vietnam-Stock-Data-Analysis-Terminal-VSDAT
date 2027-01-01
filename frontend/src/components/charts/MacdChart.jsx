@@ -1,6 +1,7 @@
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
 import { useLanguage } from '../../i18n/LanguageContext';
+import { formatIndicator } from '../../utils/formatters';
 
 function MacdChart({ stockData }) {
   const { t } = useLanguage();
@@ -19,7 +20,10 @@ function MacdChart({ stockData }) {
             <CartesianGrid strokeDasharray='3 3' stroke='#1E264A' />
             <XAxis dataKey='time' stroke='#64748B' fontSize={11} tickLine={false} />
             <YAxis stroke='#64748B' fontSize={11} />
-            <Tooltip contentStyle={{ backgroundColor: '#0D132E', borderColor: '#1E264A', borderRadius: '8px' }} />
+            <Tooltip
+              contentStyle={{ backgroundColor: '#0D132E', borderColor: '#1E264A', borderRadius: '8px' }}
+              formatter={(value, name) => [formatIndicator(value, 2), name]}
+            />
             <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }} />
             <ReferenceLine y={0} stroke='#64748B' strokeDasharray='4 4' />
             <Bar dataKey='MACD_Histogram' name={t('chart.histogram')} fill='#64748B' opacity={0.35} radius={[2, 2, 0, 0]} />

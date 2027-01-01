@@ -34,12 +34,15 @@ def round_vnd(value):
 
 def tick_size(price, exchange=None, symbol=None):
     """
-    Bước giá. HOSE: 10/50/100đ theo mức giá; ETF và chứng quyền 10đ.
+    Bước giá. HOSE: 10/50/100đ theo mức giá; ETF, chứng chỉ quỹ đóng và chứng quyền 10đ.
     UPCoM, HNX hoặc chưa biết sàn: 100đ (là giá đặt lệnh hợp lệ trên mọi sàn).
     """
     if exchange != "HOSE":
         return 100
-    if symbol and (symbol.startswith(("FUE", "E1VF")) or re.fullmatch(r"C[A-Z]{3}\d{4}", symbol)):
+    if symbol and (
+        symbol.startswith(("FUE", "E1VF", "FUC"))
+        or re.fullmatch(r"C[A-Z0-9]{3}\d{4}", symbol)
+    ):
         return 10
     if price < 10_000:
         return 10

@@ -35,6 +35,38 @@ def _copy_row_style(ws, source_row: int, target_row: int, max_col: int) -> None:
     ws.row_dimensions[target_row].height = ws.row_dimensions[source_row].height
 
 
+def _snapshot_row_style(ws, source_row: int, max_col: int):
+    """Lưu lại bản sao style của một dòng template trước khi ghi đè lên các dòng động."""
+    cells = []
+    for col in range(1, max_col + 1):
+        cell = ws.cell(source_row, col)
+        cells.append(
+            {
+                "has_style": cell.has_style,
+                "font": copy(cell.font) if cell.has_style else None,
+                "fill": copy(cell.fill) if cell.has_style else None,
+                "border": copy(cell.border) if cell.has_style else None,
+                "alignment": copy(cell.alignment) if cell.has_style else None,
+                "number_format": cell.number_format if cell.has_style else None,
+                "protection": copy(cell.protection) if cell.has_style else None,
+            }
+        )
+    return {"height": ws.row_dimensions[source_row].height, "cells": cells}
+
+
+def _apply_row_style(ws, snapshot, target_row: int) -> None:
+    for col, style in enumerate(snapshot["cells"], 1):
+        dst = ws.cell(target_row, col)
+        if style["has_style"]:
+            dst.font = copy(style["font"])
+            dst.fill = copy(style["fill"])
+            dst.border = copy(style["border"])
+            dst.alignment = copy(style["alignment"])
+            dst.number_format = style["number_format"]
+            dst.protection = copy(style["protection"])
+    ws.row_dimensions[target_row].height = snapshot["height"]
+
+
 def _ensure_template_rows(ws, source_row: int, start_row: int, row_count: int, max_col: int) -> None:
     for row in range(start_row, start_row + row_count):
         if row > ws.max_row:

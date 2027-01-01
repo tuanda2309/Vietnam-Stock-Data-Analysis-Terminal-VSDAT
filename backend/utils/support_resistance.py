@@ -31,7 +31,15 @@ def _nearest_levels(history, lookback):
     supports = [x for x in pivot_lows if x <= anchor]
     resistances = [x for x in pivot_highs if x >= anchor]
 
-    support = max(supports) if supports else recent["low"].tail(60).min()
+    # Nếu giá đã xuyên thủng mọi pivot low trong vùng lookback, giữ nguyên pivot low
+    # thấp nhất vừa bị phá vỡ thay vì tụt hỗ trợ xuống đáy phiên sập hôm qua.
+    if supports:
+        support = max(supports)
+    elif pivot_lows:
+        support = min(pivot_lows)
+    else:
+        support = recent["low"].tail(60).min()
+
     resistance = min(resistances) if resistances else recent["high"].tail(60).max()
     return safe_float(support), safe_float(resistance)
 

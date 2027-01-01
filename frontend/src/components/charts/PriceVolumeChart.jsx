@@ -21,10 +21,32 @@ function PriceVolumeChart({ stockData, levels, riskManagement, takeProfitZone })
   if (chartData.length === 0) {
     return (
       <div className='bg-[#131A35] p-4 md:p-6 rounded-xl border border-slate-800 shadow-lg text-sm text-slate-400'>
-        Không có dữ liệu biểu đồ để hiển thị.
+        {t('chart.noData')}
       </div>
     );
   }
+
+  let minPrice = Infinity;
+  let maxPrice = -Infinity;
+  const includePrice = (raw) => {
+    if (raw === null || raw === undefined) return;
+    const val = Number(raw);
+    if (Number.isFinite(val) && val > 0) {
+      if (val < minPrice) minPrice = val;
+      if (val > maxPrice) maxPrice = val;
+    }
+  };
+  for (const row of chartData) {
+    for (const key of ['close', 'MA20', 'MA50', 'MA100', 'MA200']) {
+      includePrice(row?.[key]);
+    }
+  }
+  for (const level of [levels.supportNearest, levels.resistanceNearest, riskManagement.stopLoss, takeProfitZone.from]) {
+    includePrice(level);
+  }
+  const priceDomain = Number.isFinite(minPrice) && Number.isFinite(maxPrice)
+    ? [Math.floor(minPrice * 0.98), Math.ceil(maxPrice * 1.02)]
+    : [(dataMin) => Math.floor(dataMin * 0.98), (dataMax) => Math.ceil(dataMax * 1.02)];
 
   return (
     <div className='bg-[#131A35] p-4 md:p-6 rounded-xl border border-slate-800 shadow-lg'>
@@ -36,7 +58,7 @@ function PriceVolumeChart({ stockData, levels, riskManagement, takeProfitZone })
             <XAxis dataKey='time' stroke='#64748B' fontSize={11} tickLine={false} />
             <YAxis
               yAxisId='price'
-              domain={[(dataMin) => Math.floor(dataMin * 0.98), (dataMax) => Math.ceil(dataMax * 1.02)]}
+              domain={priceDomain}
               stroke='#64748B'
               fontSize={11}
               orientation='left'

@@ -46,13 +46,13 @@ def _prepare_analysis_dataframe(df: pd.DataFrame, start_ts=None, end_exclusive=N
     data["Volatility5"] = returns.rolling(window=5).std()
     data["Volatility20"] = returns.rolling(window=20).std()
 
-    # Cùng công thức Wilder với web; các dòng chưa đủ 14 thay đổi giá để trống.
-    rsi = calculate_rsi(data["close"], RSI_PERIOD)
-    rsi.iloc[:RSI_PERIOD] = np.nan
-    data["RSI14"] = rsi
+    # Cùng công thức Wilder chuẩn với web; 14 phiên đầu tự động để NaN.
+    data["RSI14"] = calculate_rsi(data["close"], RSI_PERIOD)
 
     data["VolumeMA5"] = data["volume"].rolling(window=5).mean()
-    data["VolumeRatio5"] = (data["volume"] / data["VolumeMA5"]).replace([np.inf, -np.inf], 0).fillna(0)
+    data["VolumeRatio5"] = (
+        data["volume"] / data["VolumeMA5"].replace(0, np.nan)
+    ).replace([np.inf, -np.inf], np.nan)
 
     def signal(row):
         ma5 = row.get("MA5")
@@ -69,8 +69,13 @@ def _prepare_analysis_dataframe(df: pd.DataFrame, start_ts=None, end_exclusive=N
         data = data[data["time"] < end_exclusive]
     data = data.reset_index(drop=True)
 
-    first_close = _safe_float(data["close"].iloc[0]) if not data.empty else 0
-    data["CumulativeReturn"] = data["close"] / first_close - 1 if first_close else 0
+    # Dùng giá đóng cửa liền trước kỳ (nếu có) làm mốc tính lũy kế để khớp với hiệu suất tháng.
+    if not data.empty:
+        prev_before_start = _safe_float(data["PrevClose"].iloc[0])
+        base_close = prev_before_start if prev_before_start > 0 else _safe_float(data["close"].iloc[0])
+    else:
+        base_close = 0
+    data["CumulativeReturn"] = data["close"] / base_close - 1 if base_close else 0
     data["Peak"] = data["close"].cummax()
     data["Drawdown"] = (data["close"] / data["Peak"] - 1).replace([np.inf, -np.inf], 0).fillna(0)
 
@@ -140,7 +145,8 @@ def _calculate_metrics(symbol_upper: str, data: pd.DataFrame) -> Dict[str, Any]:
     first = data.iloc[0]
     last = data.iloc[-1]
 
-    start_close = _safe_float(first["close"])
+    prev_before_start = _safe_float(first.get("PrevClose"))
+    start_close = prev_before_start if prev_before_start > 0 else _safe_float(first["close"])
     end_close = _safe_float(last["close"])
     period_change = end_close - start_close
     period_pct = period_change / start_close if start_close else 0

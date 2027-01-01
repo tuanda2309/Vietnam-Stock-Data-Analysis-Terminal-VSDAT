@@ -4,6 +4,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { exportStockExcel, fetchStockAnalysis } from '../services/stockApi';
 
 const SYMBOL_PATTERN = /^[A-Z0-9]{1,10}$/;
+const INDEX_SYMBOLS = new Set(['VNINDEX', 'VN30', 'VN100', 'HNXINDEX', 'HNX30', 'UPCOMINDEX']);
 const MAX_EXPORT_DAYS = 365 * 10;
 
 const toNumberOrNull = (value) => {
@@ -29,16 +30,24 @@ const getColorFromStatus = (status) => {
 const normalizeSymbol = (value) => value.replace(/\s+/g, '').toUpperCase();
 
 const getTodayDateString = () => {
-  const now = new Date();
-  const timezoneOffset = now.getTimezoneOffset() * 60000;
-  return new Date(now.getTime() - timezoneOffset).toISOString().slice(0, 10);
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    const vnOffsetMs = 7 * 60 * 60 * 1000;
+    return new Date(Date.now() + vnOffsetMs).toISOString().slice(0, 10);
+  }
 };
 
 const isFutureDate = (dateString) => dateString > getTodayDateString();
 
 const getDateDiffDays = (startDate, endDate) => {
-  const start = new Date(`${startDate}T00:00:00`);
-  const end = new Date(`${endDate}T00:00:00`);
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
   return Math.round((end - start) / (1000 * 60 * 60 * 24));
 };
 
@@ -49,6 +58,9 @@ const validateSymbol = (value) => {
   }
   if (!SYMBOL_PATTERN.test(symbol)) {
     return { symbol, error: 'Mã cổ phiếu không hợp lệ. Chỉ nhập chữ cái/số, tối đa 10 ký tự.' };
+  }
+  if (INDEX_SYMBOLS.has(symbol)) {
+    return { symbol, error: 'Chỉ hỗ trợ mã cổ phiếu/ETF, không hỗ trợ mã chỉ số.' };
   }
   return { symbol, error: null };
 };
@@ -61,12 +73,33 @@ const validateExportDates = (startDate, endDate) => {
     return 'Ngày bắt đầu không được lớn hơn ngày kết thúc.';
   }
   if (isFutureDate(startDate) || isFutureDate(endDate)) {
-    return 'Không thể xuất dữ liệu cho ngày tương lai.';
+    return 'Hệ thống không hỗ trợ trích xuất dữ liệu ngày tương lai.';
   }
   if (getDateDiffDays(startDate, endDate) > MAX_EXPORT_DAYS) {
     return 'Khoảng ngày xuất Excel quá dài. Vui lòng chọn tối đa 10 năm.';
   }
   return null;
+};
+
+const extractDownloadFilename = (headers, fallbackFilename) => {
+  const disposition = headers?.['content-disposition'] || headers?.['Content-Disposition'];
+  if (!disposition) return fallbackFilename;
+
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+    } catch {
+      // Fallback to plain filename match below.
+    }
+  }
+
+  const asciiMatch = disposition.match(/filename="?([^";]+)"?/i);
+  if (asciiMatch && asciiMatch[1]) {
+    return asciiMatch[1].trim();
+  }
+
+  return fallbackFilename;
 };
 
 const extractErrorMessage = async (err, fallbackMessage) => {
@@ -148,7 +181,7 @@ export function useStockAnalysis() {
 
     const { symbol: cleanSymbol, error: symbolError } = validateSymbol(symbol);
     if (symbolError) {
-      setError(symbolError || t('errors.stockRequired'));
+      setError(symbolError);
       return;
     }
 
@@ -174,13 +207,13 @@ export function useStockAnalysis() {
 
     const { symbol: cleanSymbol, error: symbolError } = validateSymbol(symbol);
     if (symbolError) {
-      setError(symbolError || t('errors.exportStockRequired'));
+      setError(symbolError);
       return;
     }
 
     const dateError = validateExportDates(startDate, endDate);
     if (dateError) {
-      setError(dateError || t('errors.exportDateRequired'));
+      setError(dateError);
       return;
     }
 
@@ -193,10 +226,12 @@ export function useStockAnalysis() {
       const blob = new Blob([response.data], {
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       });
+      const fallbackFilename = `${cleanSymbol}_VSDAT_${startDate}_${endDate}.xlsx`;
+      const downloadFilename = extractDownloadFilename(response.headers, fallbackFilename);
       const downloadUrl = window.URL.createObjectURL(blob);
       const tempLink = document.createElement('a');
       tempLink.href = downloadUrl;
-      tempLink.setAttribute('download', `${cleanSymbol}_VSDAT_${startDate}_${endDate}.xlsx`);
+      tempLink.setAttribute('download', downloadFilename);
       document.body.appendChild(tempLink);
       tempLink.click();
       tempLink.remove();

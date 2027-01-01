@@ -40,6 +40,9 @@ class _Asset:
         return frame
 
     def trades(self, limit=None):
+        used = self.source or "dnse"
+        if used in STATE["fail"]:
+            raise PermissionError(f"auth failed: {used}")
         frame = STATE["trades"].get(self.symbol, pd.DataFrame()).copy()
         return frame.tail(limit) if limit else frame
 
@@ -56,10 +59,16 @@ class Market:
 
 
 class _ReferenceEquity:
+    def __init__(self, source=None):
+        self.source = source
+
     def price_limits(self, date=None, exchange=None, board="G1"):
+        used = self.source or "dnse"
+        if used in STATE["fail"]:
+            raise PermissionError(f"auth failed: {used}")
         return STATE["limits"].get(date, pd.DataFrame())
 
 
 class Reference:
     def __init__(self, source=None):
-        self.equity = _ReferenceEquity()
+        self.equity = _ReferenceEquity(source)

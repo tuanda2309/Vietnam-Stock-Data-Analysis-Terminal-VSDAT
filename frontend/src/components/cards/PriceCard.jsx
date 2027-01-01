@@ -12,6 +12,9 @@ const toNumberOrNull = (value) => {
 function PriceCard({ stockData, statusColorClass }) {
   const { t } = useLanguage();
   const priceChange = toNumberOrNull(stockData.priceChange);
+  const referencePrice = toNumberOrNull(stockData.referencePrice);
+  const sessionDate = stockData.pricingMeta?.sessionDate || stockData.time;
+  const exchange = stockData.pricingMeta?.exchange;
   const status = stockData.status || 'unknown';
 
   const statusLabel = status === 'up'
@@ -30,18 +33,31 @@ function PriceCard({ stockData, statusColorClass }) {
         ? 'bg-amber-500/10 text-amber-400'
         : 'bg-slate-500/10 text-slate-400';
 
+  const changeText = priceChange === null
+    ? '--'
+    : `${priceChange > 0 ? '+' : ''}${formatNumber(priceChange)}đ`;
+
   return (
     <div className='bg-[#131A35] p-5 rounded-xl border border-slate-800 shadow-lg flex items-center justify-between'>
       <div>
-        <h2 className='text-sm font-semibold text-slate-400 uppercase tracking-wider'>{t('price.current')} ({stockData.symbol})</h2>
+        <h2 className='text-sm font-semibold text-slate-400 uppercase tracking-wider'>
+          {t('price.current')} ({stockData.symbol}{exchange ? ` · ${exchange}` : ''})
+        </h2>
         <p className={`text-3xl font-extrabold mt-2 tracking-tight ${statusColorClass}`}>
           {formatCurrency(stockData.currentPrice)}
         </p>
         <div className={`flex items-center gap-1.5 text-xs font-bold mt-1.5 ${statusColorClass}`}>
-          <span>{priceChange !== null && priceChange > 0 ? '+' : ''}{formatNumber(priceChange)}đ</span>
+          <span>{changeText}</span>
           <span>({formatPercent(stockData.percentChange)})</span>
           <span className='sr-only'>{statusLabel}</span>
         </div>
+        {(referencePrice !== null || sessionDate) && (
+          <p className='text-[11px] text-slate-400 mt-1.5'>
+            {referencePrice !== null ? `${t('price.reference')}: ${formatCurrency(referencePrice)}` : ''}
+            {referencePrice !== null && sessionDate ? ' · ' : ''}
+            {sessionDate ? `${t('price.session')}: ${sessionDate}` : ''}
+          </p>
+        )}
       </div>
       <div title={statusLabel} className={`p-3 rounded-lg ${iconClass}`}>
         {status === 'up'

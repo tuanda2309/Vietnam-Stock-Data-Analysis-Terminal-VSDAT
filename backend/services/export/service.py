@@ -102,11 +102,9 @@ def create_excel_report(symbol: str, start_date: str, end_date: str):
             return None, None, {"error": f"Không có dữ liệu lịch sử để xuất file cho mã {symbol_upper}."}, 404
 
         df["time"] = pd.to_datetime(df["time"], errors="coerce")
-        # vnstock may return Asia/Ho_Chi_Minh-aware timestamps. Strip the timezone
-        # while keeping the local trading date so it can be filtered against the
-        # user's date-only inputs and written to Excel.
+        # Chuyển về giờ Việt Nam trước khi bỏ tzinfo để không bị lệch 1 ngày nếu nguồn trả UTC.
         if isinstance(df["time"].dtype, pd.DatetimeTZDtype):
-            df["time"] = df["time"].dt.tz_localize(None)
+            df["time"] = df["time"].dt.tz_convert("Asia/Ho_Chi_Minh").dt.tz_localize(None)
 
         start_ts = pd.Timestamp(start_obj)
         end_exclusive = pd.Timestamp(end_obj) + pd.Timedelta(days=1)

@@ -87,6 +87,10 @@ def fetch_index_ohlcv(symbol, **query):
     return _fetch_with_fallback(lambda: Market().index(symbol), symbol, query)
 
 
+def _matching_sources(supported):
+    return [source for source in OHLCV_SOURCES if source in supported]
+
+
 def _first_source(supported):
     return next((source for source in OHLCV_SOURCES if source in supported), None)
 
@@ -102,83 +106,125 @@ def _to_vn_timestamp(value):
 
 def fetch_latest_trade(symbol):
     """
-    Lệnh khớp gần nhất: {"price": VNĐ, "time": giờ VN, "accumulatedVolume": float|None}.
-    Trả None nếu nguồn không hỗ trợ hoặc lỗi.
+    Lệnh khớp gần nhất: {"price": VNĐ, "time": giờ VN, "accumulatedVolume": float|None, ...}.
+    Thử lần lượt các nguồn khớp lệnh đã cấu hình; trả None nếu không có nguồn hoặc lỗi.
     """
-    source = _first_source(_TRADE_SOURCES)
-    if source is None:
-        return None
-    try:
-        # limit giữ các dòng mới nhất; không truyền limit sẽ tải toàn bộ khớp lệnh cả phiên.
-        trades = Market(source).equity(symbol).trades(limit=100)
-        if trades is None or trades.empty or "price" not in trades.columns or "time" not in trades.columns:
-            return None
+    for source in _matching_sources(_TRADE_SOURCES):
+        try:
+            # limit giữ các dòng mới nhất; không truyền limit sẽ tải toàn bộ khớp lệnh cả phiên.
+            trades = Market(source).equity(symbol).trades(limit=100)
+            if trades is None or trades.empty or "price" not in trades.columns or "time" not in trades.columns:
+                continue
 
-        trades = trades.copy()
-        trades["time"] = trades["time"].map(_to_vn_timestamp)
-        trades = trades.dropna(subset=["time", "price"]).sort_values("time")
-        if trades.empty:
-            return None
+            trades = trades.copy()
+            trades["time"] = trades["time"].map(_to_vn_timestamp)
+            trades = trades.dropna(subset=["time", "price"]).sort_values("time")
+            if trades.empty:
+                continue
 
-        latest = trades.iloc[-1]
-        price = normalize_price_value(latest["price"], True)
-        if price is None or price <= 0:
-            return None
-        return {
-            "price": price,
-            "time": latest["time"],
-            "accumulatedVolume": safe_float(latest.get("accumulated_volume")),
-        }
-    except Exception:
-        _LOGGER.warning("Cannot fetch latest trade for %s", symbol, exc_info=True)
-        return None
+            latest = trades.iloc[-1]
+            price = normalize_price_value(latest["price"], True)
+            if price is None or price <= 0:
+                continue
+
+            session_date = latest["time"].date()
+            same_day = trades[trades["time"].map(lambda t: t.date() == session_date)]
+            day_prices = pd.to_numeric(
+                same_day["price"].map(lambda p: normalize_price_value(p, True)),
+                errors="coerce",
+            ).dropna()
+            day_prices = day_prices[day_prices > 0]
+
+            session_open = float(day_prices.iloc[0]) if not day_prices.empty else price
+            session_high = float(day_prices.max()) if not day_prices.empty else price
+            session_low = float(day_prices.min()) if not day_prices.empty else price
+
+            return {
+                "price": price,
+                "time": latest["time"],
+                "accumulatedVolume": safe_float(latest.get("accumulated_volume")),
+                "sessionOpen": session_open,
+                "sessionHigh": session_high,
+                "sessionLow": session_low,
+                "source": source,
+            }
+        except Exception:
+            _LOGGER.warning("Cannot fetch latest trade for %s from %s", symbol, source, exc_info=True)
+    return None
+
+
+def _board_priority(board_value):
+    board = str(board_value or "").strip().upper()
+    if board == "G1":
+        return 0
+    if board == "MAIN":
+        return 1
+    if not board or board == "NAN" or board == "NONE":
+        return 2
+    return 3
 
 
 def _load_price_limits(source, day_text):
     from vnstock import Reference
 
     frame = Reference(source).equity.price_limits(date=day_text)
-    if frame is None or frame.empty:
+    if frame is None or frame.empty or "symbol" not in frame.columns:
         return {}
-    if "board" in frame.columns:
-        main_board = frame[frame["board"].astype(str).str.upper() == "G1"]
-        frame = main_board if not main_board.empty else frame
-    return {str(row["symbol"]).upper(): row for row in frame.to_dict(orient="records")}
+
+    result = {}
+    priorities = {}
+    has_board = "board" in frame.columns
+    for row in frame.to_dict(orient="records"):
+        raw_sym = row.get("symbol")
+        if raw_sym is None or pd.isna(raw_sym):
+            continue
+        sym = str(raw_sym).strip().upper()
+        if not sym:
+            continue
+        prio = _board_priority(row.get("board")) if has_board else 0
+        if sym not in priorities or prio < priorities[sym]:
+            priorities[sym] = prio
+            result[sym] = row
+    return result
 
 
 def fetch_price_limit(symbol, session_date):
     """
     Giá tham chiếu chính thức và sàn niêm yết của một phiên:
     {"referencePrice": số thô từ nguồn, "exchange": "HOSE"|"UPCOM"|...}, hoặc None.
-    Cần thiết vì giá tham chiếu UPCoM là giá bình quân, không phải giá đóng cửa.
+    Thử lần lượt các nguồn tham chiếu đã cấu hình (failover nếu nguồn chính lỗi).
     """
-    source = _first_source(_REFERENCE_SOURCES)
-    if source is None:
+    sources_to_try = _matching_sources(_REFERENCE_SOURCES)
+    if not sources_to_try:
         return None
 
     day_text = session_date.isoformat()
     now = time.monotonic()
-    with _REFERENCE_LOCK:
-        cached = _REFERENCE_CACHE.get(day_text)
 
-    if cached is None or cached[0] <= now:
-        try:
-            rows = _load_price_limits(source, day_text)
-        except Exception:
-            _LOGGER.warning("Cannot fetch price limits for %s", day_text, exc_info=True)
-            rows = {}
-        ttl = _REFERENCE_TTL_SECONDS if rows else _REFERENCE_RETRY_SECONDS
-        cached = (now + ttl, rows)
+    for source in sources_to_try:
+        cache_key = (source, day_text)
         with _REFERENCE_LOCK:
-            if len(_REFERENCE_CACHE) > 5:
-                _REFERENCE_CACHE.clear()
-            _REFERENCE_CACHE[day_text] = cached
+            cached = _REFERENCE_CACHE.get(cache_key)
 
-    row = cached[1].get(symbol)
-    if row is None:
-        return None
-    exchange = str(row.get("exchange") or "").upper() or None
-    return {
-        "referencePrice": safe_float(row.get("reference_price")),
-        "exchange": "HOSE" if exchange == "HSX" else exchange,
-    }
+        if cached is None or cached[0] <= now:
+            try:
+                rows = _load_price_limits(source, day_text)
+            except Exception:
+                _LOGGER.warning("Cannot fetch price limits for %s from %s", day_text, source, exc_info=True)
+                rows = {}
+            ttl = _REFERENCE_TTL_SECONDS if rows else _REFERENCE_RETRY_SECONDS
+            cached = (now + ttl, rows)
+            with _REFERENCE_LOCK:
+                if len(_REFERENCE_CACHE) > 10:
+                    _REFERENCE_CACHE.clear()
+                _REFERENCE_CACHE[cache_key] = cached
+
+        row = cached[1].get(symbol)
+        if row is not None:
+            exchange = str(row.get("exchange") or "").upper() or None
+            return {
+                "referencePrice": safe_float(row.get("reference_price")),
+                "exchange": "HOSE" if exchange == "HSX" else exchange,
+            }
+
+    return None

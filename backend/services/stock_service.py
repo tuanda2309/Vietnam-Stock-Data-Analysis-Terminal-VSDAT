@@ -49,18 +49,30 @@ def merge_latest_trade(df, trade):
 
     if session_date == last_date:
         idx = df.index[-1]
+        trade_high = safe_float(trade.get("sessionHigh"), price)
+        trade_low = safe_float(trade.get("sessionLow"), price)
         df.loc[idx, "close"] = price
-        df.loc[idx, "high"] = max(safe_float(df.loc[idx, "high"], price), price)
-        df.loc[idx, "low"] = min(safe_float(df.loc[idx, "low"], price), price)
+        df.loc[idx, "high"] = max(safe_float(df.loc[idx, "high"], price), trade_high, price)
+        df.loc[idx, "low"] = min(safe_float(df.loc[idx, "low"], price), trade_low, price)
+        acc_vol = safe_float(trade.get("accumulatedVolume"))
+        if acc_vol is not None and acc_vol > safe_float(df.loc[idx, "volume"], 0):
+            df.loc[idx, "volume"] = acc_vol
         return df, session_date, price, "latest_trade_over_history_bar"
 
     # Lịch sử chưa có nến của phiên này: thêm nến tạm để chỉ báo cùng mốc với giá.
     bar_time = pd.Timestamp(session_date) + pd.Timedelta(hours=7)
     if df["time"].dt.tz is not None:
-        bar_time = bar_time.tz_localize(df["time"].dt.tz)
+        bar_time = bar_time.tz_localize("Asia/Ho_Chi_Minh").tz_convert(df["time"].dt.tz)
+    trade_open = safe_float(trade.get("sessionOpen"), price)
+    trade_high = max(safe_float(trade.get("sessionHigh"), price), price)
+    trade_low = min(safe_float(trade.get("sessionLow"), price), price)
     bar = {
-        "time": bar_time, "open": price, "high": price, "low": price, "close": price,
-        "volume": trade.get("accumulatedVolume") or 0,
+        "time": bar_time,
+        "open": trade_open,
+        "high": trade_high,
+        "low": trade_low,
+        "close": price,
+        "volume": safe_float(trade.get("accumulatedVolume"), 0) or 0,
     }
     df = pd.concat([df, pd.DataFrame([bar])], ignore_index=True)
     return df, session_date, price, "latest_trade_new_bar"
@@ -147,6 +159,9 @@ def get_stock_analysis_data(symbol):
         display_reference = round_vnd(reference_price)
         display_previous_close = round_vnd(previous_close)
 
+        if display_current_price is None or display_current_price <= 0 or display_reference is None or display_reference <= 0:
+            return {"error": f"Không đủ dữ liệu giá để phân tích mã {symbol_upper}."}, 400
+
         price_change = display_current_price - display_reference
         percent_change = (price_change / display_reference) * 100
         status, color = build_status(price_change)
@@ -173,13 +188,13 @@ def get_stock_analysis_data(symbol):
         }
 
         levels = find_support_resistance(
-            completed, current_price, lookback=120, exchange=exchange, symbol=symbol_upper
+            completed, display_current_price, lookback=120, exchange=exchange, symbol=symbol_upper
         )
-        risk_management = calculate_risk_management(current_price, technical, levels, exchange, symbol_upper)
+        risk_management = calculate_risk_management(display_current_price, technical, levels, exchange, symbol_upper)
         market = analyze_vnindex_market()
-        signal_result = analyze_signal(current_price, technical, levels, risk_management, market, df)
+        signal_result = analyze_signal(display_current_price, technical, levels, risk_management, market, df)
         suggested_order = build_suggested_order(
-            signal_result["signal"].get("action"), current_price, risk_management, levels, market,
+            signal_result["signal"].get("action"), display_current_price, risk_management, levels, market,
             exchange, symbol_upper,
         )
 
@@ -205,6 +220,10 @@ def get_stock_analysis_data(symbol):
             "Bollinger_Upper", "Bollinger_Lower", "avgVolume20",
         ]
         chart_df = chart_df[chart_cols].replace([np.inf, -np.inf], np.nan)
+        for col in ("open", "high", "low", "close", "volume", "MA20", "MA50", "MA100", "MA200", "Bollinger_Upper", "Bollinger_Lower", "avgVolume20"):
+            chart_df[col] = chart_df[col].round(0)
+        for col in ("RSI", "MACD", "Signal_Line", "MACD_Histogram"):
+            chart_df[col] = chart_df[col].round(2)
         chart_df = chart_df.astype(object).where(chart_df.notna(), None)
         chart_data = chart_df.to_dict(orient="records")
 

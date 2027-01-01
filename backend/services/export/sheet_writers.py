@@ -18,11 +18,13 @@ from .constants import (
     NUMBER_FORMAT_VOLUME,
 )
 from .excel_helpers import (
+    _apply_row_style,
     _clean_sheet_values,
     _ensure_template_rows,
     _set_chart_series_title,
     _set_series_formula,
     _set_value,
+    _snapshot_row_style,
     _unmerge_ranges_from_row,
 )
 from .formatters import (
@@ -290,7 +292,8 @@ def _write_dashboard(ws, metrics: Dict[str, Any], monthly: pd.DataFrame, data_ro
         return
 
     clean_last_row = data_rows + 1  # Header row 1 + data rows.
-    clean_start_chart_row = 21 if data_rows >= 20 else 2  # MA20 starts at row 21 in template logic.
+    # MA20 đã được khởi động từ dữ liệu trước kỳ nên vẽ trọn vẹn toàn bộ kỳ báo cáo từ dòng 2.
+    clean_start_chart_row = 2
     month_start = 18
     month_end = max(month_start, month_start + max(len(monthly), 1) - 1)
 
@@ -401,6 +404,12 @@ def _write_clean_data(ws, data: pd.DataFrame) -> None:
 
 
 def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd.DataFrame) -> None:
+    # Lưu lại style các vùng mẫu trước khi ghi bảng theo tháng động (tránh vỡ style khi > 5 tháng).
+    blank_row_style = _snapshot_row_style(ws, 23, 10)
+    top_title_style = _snapshot_row_style(ws, 26, 10)
+    top_header_style = _snapshot_row_style(ws, 27, 10)
+    top_data_style = _snapshot_row_style(ws, 28, 10)
+
     _unmerge_ranges_from_row(ws, 4)
     symbol = metrics["symbol"]
     ws["A1"] = f"PHÂN TÍCH CHI TIẾT - CỔ PHIẾU {symbol}"
@@ -414,9 +423,9 @@ def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd
     ws["D4"] = "Nhận xét"
 
     kpi_rows = [
-        ["Giá đầu kỳ", metrics["start_close"], "VND/cp", "Giá đóng cửa phiên đầu tiên trong kỳ"],
+        ["Giá đầu kỳ", metrics["start_close"], "VND/cp", "Giá đóng cửa phiên liền trước kỳ (hoặc phiên đầu kỳ nếu chưa có dữ liệu trước đó)"],
         ["Giá cuối kỳ", metrics["end_close"], "VND/cp", "Giá đóng cửa phiên cuối kỳ"],
-        ["Hiệu suất kỳ", metrics["period_pct"], "%", "Mức thay đổi của giá đóng cửa cuối kỳ so với đầu kỳ"],
+        ["Hiệu suất kỳ", metrics["period_pct"], "%", "Mức thay đổi của giá đóng cửa cuối kỳ so với giá mốc đầu kỳ"],
         ["Thay đổi giá", metrics["period_change"], "VND/cp",
          "Giảm giá tuyệt đối trong kỳ" if metrics["period_change"] < 0
          else "Tăng giá tuyệt đối trong kỳ" if metrics["period_change"] > 0 else "Giá không đổi trong kỳ"],
@@ -432,7 +441,14 @@ def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd
         for c_idx, value in enumerate(row_values, 1):
             _set_value(ws, r_idx, c_idx, value)
     for row in range(5, 14):
-        ws.cell(row, 2).number_format = NUMBER_FORMAT_PERCENT if row in [7, 12] else NUMBER_FORMAT_PRICE if row not in [9, 13] else NUMBER_FORMAT_DECIMAL
+        if row in [7, 12]:
+            ws.cell(row, 2).number_format = NUMBER_FORMAT_PERCENT
+        elif row == 9:
+            ws.cell(row, 2).number_format = NUMBER_FORMAT_DECIMAL
+        elif row == 13:
+            ws.cell(row, 2).number_format = NUMBER_FORMAT_RSI
+        else:
+            ws.cell(row, 2).number_format = NUMBER_FORMAT_PRICE
 
     monthly_start = 17
     headers = ["Tháng", "Số phiên", "Giá mốc", "Giá cuối", "Hiệu suất tháng", "KL TB (triệu cp)", "Cao nhất", "Thấp nhất", "Nhận xét"]
@@ -440,7 +456,8 @@ def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd
         _set_value(ws, monthly_start, c_idx, header)
 
     month_data_start = 18
-    _ensure_template_rows(ws, 18, month_data_start, max(len(monthly), 5), 10)
+    monthly_slot_count = max(len(monthly), 5)
+    _ensure_template_rows(ws, 18, month_data_start, monthly_slot_count, 10)
     for r_idx, (_, row) in enumerate(monthly.iterrows(), month_data_start):
         values = [row[h] for h in headers]
         for c_idx, value in enumerate(values, 1):
@@ -463,6 +480,12 @@ def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd
 
     # Top/bottom section: keep exact position when <= 5 months to match template.
     top_section_row = 26 if len(monthly) <= 5 else month_data_start + len(monthly) + 3
+    for spacer_row in range(month_data_start + monthly_slot_count, top_section_row):
+        _apply_row_style(ws, blank_row_style, spacer_row)
+
+    _apply_row_style(ws, top_title_style, top_section_row)
+    _apply_row_style(ws, top_header_style, top_section_row + 1)
+
     _set_value(ws, top_section_row, 1, "Top 5 phiên tăng mạnh nhất")
     _set_value(ws, top_section_row, 6, "Top 5 phiên giảm mạnh nhất")
 
@@ -488,12 +511,12 @@ def _write_analysis(ws, metrics: Dict[str, Any], data: pd.DataFrame, monthly: pd
     for c, h in enumerate(["Ngày", "% thay đổi", "Đóng cửa", "Khối lượng"], 6):
         _set_value(ws, top_section_row + 1, c, h)
 
-    top_up = data.sort_values("PercentChangeRaw", ascending=False).head(5)
-    top_down = data.sort_values("PercentChangeRaw", ascending=True).head(5)
-    _ensure_template_rows(ws, top_section_row + 2, top_section_row + 2, 5, 10)
+    top_up = data[data["PercentChangeRaw"] > 0].sort_values("PercentChangeRaw", ascending=False).head(5)
+    top_down = data[data["PercentChangeRaw"] < 0].sort_values("PercentChangeRaw", ascending=True).head(5)
 
     for i in range(5):
         target_row = top_section_row + 2 + i
+        _apply_row_style(ws, top_data_style, target_row)
         if i < len(top_up):
             up = top_up.iloc[i]
             _set_value(ws, target_row, 1, up["time"].to_pydatetime())
@@ -558,7 +581,7 @@ def _write_data_issues(ws, history_source: str, quality: Dict[str, int]) -> None
             "Đã kiểm tra" if not duplicated else "Cần lưu ý",
             "Ngày giao dịch trùng lặp",
             "Không phát hiện" if not duplicated else f"Đã loại {duplicated} dòng",
-            "Kiểm tra trên dữ liệu thô trong kỳ." if not duplicated else "Chỉ giữ dòng đầu tiên của mỗi ngày.",
+            "Kiểm tra trên dữ liệu thô trong kỳ." if not duplicated else "Chỉ giữ dòng mới nhất của mỗi ngày.",
             "Không cần xử lý" if not duplicated else "Kiểm tra lại với nguồn dữ liệu",
         ],
         [
@@ -604,19 +627,21 @@ def _write_methodology(ws, history_source: str) -> None:
     _clean_sheet_values(ws, 1, max(ws.max_row, 25), 1, 3)
     rows = [
         ["Mục", "Cách hiểu", "Ghi chú"],
-        ["Hiệu suất kỳ", "(Giá đóng cửa cuối kỳ / Giá đóng cửa đầu kỳ) - 1", "Đo mức tăng/giảm cả kỳ."],
+        ["Hiệu suất kỳ", "(Giá đóng cửa cuối kỳ / Giá mốc đầu kỳ) - 1",
+         "Giá mốc đầu kỳ là đóng cửa phiên liền trước kỳ (hoặc phiên đầu kỳ nếu chưa có dữ liệu trước đó)."],
         ["Hiệu suất tháng", "(Giá đóng cửa cuối tháng / Giá mốc) - 1",
          "Giá mốc là đóng cửa cuối tháng trước; nếu kỳ bắt đầu giữa tháng thì là phiên đầu kỳ."],
         ["Drawdown", "(Giá hiện tại / Đỉnh lũy kế) - 1", "Cho biết mức giảm từ đỉnh trong kỳ."],
         ["MA5/MA10/MA20", "Trung bình động 5/10/20 phiên", "Dùng để đọc xu hướng ngắn/trung hạn."],
-        ["RSI14", "Chỉ báo sức mạnh tương đối 14 phiên, làm mượt kiểu Wilder",
+        ["RSI14", "Chỉ báo sức mạnh tương đối 14 phiên, làm mượt kiểu Wilder (khởi tạo SMA14)",
          "Cùng công thức với web. Từ 70 là quá mua, từ 30 trở xuống là quá bán."],
         ["Thanh khoản TB", "Tổng khối lượng / số phiên", "Đơn vị trong báo cáo là triệu cp/phiên."],
         ["Nguồn OHLCV", history_source.upper(),
          "Giữ cùng một nguồn trong lần xuất; theo vnstock, giá đã điều chỉnh theo sự kiện quyền."],
         ["Giới hạn", "Báo cáo dựa trên dữ liệu có sẵn trong workbook.", "Không thay thế thẩm định hoặc nguồn dữ liệu chính thức."],
     ]
-    _ensure_template_rows(ws, 1, 1, len(rows), 3)
+    # Giữ nguyên style header của dòng 1; chỉ copy style dòng dữ liệu (dòng 2) cho các dòng nội dung.
+    _ensure_template_rows(ws, 2, 2, len(rows) - 1, 3)
     for r_idx, row_values in enumerate(rows, 1):
         for c_idx, value in enumerate(row_values, 1):
             _set_value(ws, r_idx, c_idx, value)
